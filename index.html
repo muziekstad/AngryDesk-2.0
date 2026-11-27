@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="nl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AngryDesk 2.0</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #10151e; color: #eef3fb; }
+  body { margin: 0; }
+  main { max-width: 32rem; margin: 8vh auto; padding: 1.25rem; }
+  h1 { font-size: clamp(2rem, 7vw, 3rem); margin: 0; letter-spacing: -.04em; }
+  h2 { margin: 0 0 1rem; font-size: 1.25rem; }
+  p { color: #b4c2d6; line-height: 1.5; }
+  section { margin-top: 1.75rem; background: #192231; border: 1px solid #344258; border-radius: 1rem; padding: 1.25rem; }
+  label, input, button { display: block; }
+  label { margin-top: 1rem; font-weight: 600; }
+  input, button { box-sizing: border-box; font: inherit; min-height: 2.75rem; border-radius: .5rem; }
+  input { width: 100%; margin-top: .4rem; background: #10151e; border: 1px solid #637490; color: inherit; padding: .65rem; }
+  button { background: #a8ceff; color: #132039; border: 0; padding: .6rem 1rem; font-weight: 700; margin-top: 1rem; cursor: pointer; }
+  :focus-visible { outline: 3px solid #c9deff; outline-offset: 3px; }
+  #status { min-height: 1.5rem; }
+</style>
+<main>
+  <h1>AngryDesk 2.0</h1>
+  <p>Verbindingsinstellingen voor deze browser. Verbinden wordt beschikbaar met de Windows-hostapp.</p>
+  <section aria-labelledby="title">
+    <h2 id="title">Verbinding</h2>
+    <form id="connection">
+      <label for="connection-id">Verbindings-ID</label>
+      <input id="connection-id" inputmode="numeric" pattern="[0-9 ]+" maxlength="40" required>
+      <button>Verbindings-ID opslaan</button>
+    </form>
+    <form id="password-form">
+      <label for="password">Nieuw verbindingswachtwoord</label>
+      <p id="password-help">Het wachtwoord wordt versleuteld opgeslagen in deze browser.</p>
+      <input id="password" type="password" autocomplete="new-password" aria-describedby="password-help" required>
+      <button>Wachtwoord aanpassen</button>
+    </form>
+    <p id="status" role="status"></p>
+  </section>
+</main>
+<script src="client.js"></script>
+</html>
