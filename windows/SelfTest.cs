@@ -1,0 +1,48 @@
+namespace AngryDesk;
+
+internal static class SelfTest
+{
+    public static int Run()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "AngryDesk-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string path = Path.Combine(directory, "address-book.json");
+            var book = new AddressBook(path);
+            for (int index = 1; index <= AddressBook.Capacity; index++)
+                book.Save(index.ToString(System.Globalization.CultureInfo.InvariantCulture), "");
+
+            try
+            {
+                book.Save("501", "");
+                return 1;
+            }
+            catch (InvalidOperationException) { }
+
+            book.Save(" 1 ", " Werk ");
+            var reopened = new AddressBook(path);
+            if (reopened.Read().Count != AddressBook.Capacity || reopened.Read()[0] != new Computer("1", "Werk"))
+                return 2;
+
+            reopened.Delete("1");
+            reopened.Save("501", "Laptop");
+            if (book.Read().Count != AddressBook.Capacity || book.Read()[^1] != new Computer("501", "Laptop"))
+                return 3;
+
+            try
+            {
+                AddressBook.NormalizeId("--password");
+                return 4;
+            }
+            catch (ArgumentException)
+            {
+                return 0;
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+}
