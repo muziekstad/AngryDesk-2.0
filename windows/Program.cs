@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -23,7 +22,7 @@ internal sealed class AddressBook(string path)
         string id = value.Trim().Replace(" ", "");
         return Regex.IsMatch(id, @"\A[0-9]{1,40}\z")
             ? id
-            : throw new ArgumentException("Vul de numerieke RustDesk-ID van de andere computer in.");
+            : throw new ArgumentException("Vul de numerieke AngryDesk-ID van de andere computer in.");
     }
 
     public void Save(string value, string name)
@@ -94,13 +93,12 @@ internal sealed class MainWindow : Form
         Label heading = Caption("AngryDesk 2.0");
         heading.Font = new Font(Font.FontFamily, 24, FontStyle.Bold);
         layout.Controls.Add(heading, 0, 0);
-        layout.Controls.Add(Caption("RustDesk-ID van de andere computer"), 0, 1);
+        layout.Controls.Add(Caption("AngryDesk-ID van de andere computer"), 0, 1);
         layout.Controls.Add(id, 0, 2);
         layout.Controls.Add(Caption("Computernaam (optioneel)"), 0, 3);
         layout.Controls.Add(name, 0, 4);
 
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-        actions.Controls.Add(ActionButton("Verbinden via RustDesk", Connect));
         actions.Controls.Add(ActionButton("Opslaan", () => { book.Save(id.Text, name.Text); Reload(); }));
         actions.Controls.Add(ActionButton("Verwijderen", () =>
         {
@@ -161,24 +159,6 @@ internal sealed class MainWindow : Form
         foreach (Computer computer in entries.OrderBy(computer => computer.Name).ThenBy(computer => computer.Id))
             computers.Items.Add(computer);
         status.Text = $"{entries.Count} van {AddressBook.Capacity} computers opgeslagen.";
-    }
-
-    private void Connect()
-    {
-        string targetId = AddressBook.NormalizeId(id.Text);
-        string engine = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "RustDesk", "rustdesk.exe");
-        if (!File.Exists(engine))
-        {
-            status.Text = "Installeer de officiële RustDesk-client in Program Files om te verbinden.";
-            return;
-        }
-
-        var start = new ProcessStartInfo(engine) { UseShellExecute = false };
-        start.ArgumentList.Add("--connect");
-        start.ArgumentList.Add(targetId);
-        using Process? launched = Process.Start(start);
-        status.Text = launched is null ? "RustDesk kon niet worden gestart." :
-            "Verzoek geopend in RustDesk. Volg de sessiestatus en bediening in het RustDesk-venster.";
     }
 }
 
