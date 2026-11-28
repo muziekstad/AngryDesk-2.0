@@ -16,10 +16,15 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Audit NuGet dependencies
+        shell: pwsh
+        run: |
+          dotnet restore windows/AngryDesk.csproj --runtime win-x64 -p:SelfContained=true -p:PublishSingleFile=true -p:NuGetAudit=true -p:NuGetAuditMode=all -p:NuGetAuditLevel=low '-warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904,NU1905'
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency audit failed or reported a vulnerability.' }
       - name: Publish Windows x64 preview
         shell: pwsh
         run: |
-          dotnet publish windows/AngryDesk.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output preview
+          dotnet publish windows/AngryDesk.csproj --configuration Release --runtime win-x64 --self-contained true --no-restore -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output preview
           if ($LASTEXITCODE -ne 0) { throw 'Windows build failed.' }
           if (!(Test-Path preview/AngryDesk.exe -PathType Leaf)) { throw 'AngryDesk.exe is missing.' }
       - name: Test address book and transport in the built executable
@@ -44,7 +49,10 @@ jobs:
           if ((Get-FileHash preview/AngryDesk.exe).Hash -ne (Get-FileHash (Join-Path $zipCheck 'AngryDesk.exe')).Hash) {
             throw 'ZIP contents differ from the built executable.'
           }
-          Get-FileHash preview/AngryDesk-x64.zip -Algorithm SHA256 | Format-List | Out-String | Add-Content $env:GITHUB_STEP_SUMMARY
+          $zipHash = Get-FileHash preview/AngryDesk-x64.zip -Algorithm SHA256
+          $zipResult = "$($zipHash.Hash.ToLowerInvariant())  AngryDesk-x64.zip"
+          $zipResult | Write-Output
+          $zipResult | Add-Content $env:GITHUB_STEP_SUMMARY
       - name: Scan Windows binaries and verify their SHA-256
         shell: pwsh
         run: ./windows/Scan-Preview.ps1 -Directory preview

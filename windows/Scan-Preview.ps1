@@ -26,4 +26,6 @@ if (Compare-Object $before $after -Property Path,Hash) {
 }
 
 "Defender definitions: $($defender.AntivirusSignatureVersion)" | Add-Content $env:GITHUB_STEP_SUMMARY
-$after | Format-Table -AutoSize | Out-String -Width 300 | Add-Content $env:GITHUB_STEP_SUMMARY
+$hashLines = $after | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" }
+$hashLines | Write-Output
+$hashLines | Add-Content $env:GITHUB_STEP_SUMMARY
