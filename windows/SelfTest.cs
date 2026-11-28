@@ -43,7 +43,7 @@ internal static class SelfTest
             }
             catch (ArgumentException)
             {
-                return 0;
+                return SessionTransportTest.RunAsync().GetAwaiter().GetResult() ? 0 : 6;
             }
         }
         finally

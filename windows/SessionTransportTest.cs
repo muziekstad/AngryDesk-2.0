@@ -1,0 +1,62 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
+namespace AngryDesk;
+
+internal static class SessionTransportTest
+{
+    public static async Task<bool> RunAsync()
+    {
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using RSA key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=angrydesk-peer", key, HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1);
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),
+            DateTimeOffset.UtcNow.AddMinutes(15));
+        byte[] pin = SessionTransport.Fingerprint(certificate);
+        if (!await CheckAsync(certificate, pin, expectSuccess: true, cancellation.Token))
+            return false;
+
+        pin[0] ^= 1;
+        return await CheckAsync(certificate, pin, expectSuccess: false, cancellation.Token);
+    }
+
+    private static async Task<bool> CheckAsync(X509Certificate2 certificate, byte[] pin, bool expectSuccess,
+        CancellationToken cancellationToken)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port, cancellationToken);
+        using TcpClient server = await listener.AcceptTcpClientAsync(cancellationToken);
+
+        Task<System.Net.Security.SslStream> host = SessionTransport.OpenHostAsync(
+            server.GetStream(), certificate, cancellationToken);
+        try
+        {
+            await using var viewer = await SessionTransport.OpenClientAsync(client.GetStream(), pin, cancellationToken);
+            await using var peer = await host;
+            if (!expectSuccess || viewer.SslProtocol != SslProtocols.Tls13)
+                return false;
+
+            byte[] message = "AngryDesk"u8.ToArray();
+            byte[] received = new byte[message.Length];
+            await viewer.WriteAsync(message, cancellationToken);
+            await peer.ReadExactlyAsync(received, cancellationToken);
+            return message.AsSpan().SequenceEqual(received);
+        }
+        catch (AuthenticationException) when (!expectSuccess)
+        {
+            client.Close();
+            try
+            {
+                await using var peer = await host;
+            }
+            catch (Exception error) when (error is AuthenticationException or IOException) { }
+            return true;
+        }
+    }
+}
