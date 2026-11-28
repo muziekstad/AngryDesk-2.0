@@ -31,6 +31,11 @@ internal static class SelfTest
             if (reopened.Read().Count != AddressBook.Capacity || reopened.Read()[0] != new Computer("1", "Werk"))
                 return 2;
 
+            reopened.ToggleFavorite("1");
+            reopened.Save("1", "Werk bijgewerkt");
+            if (!book.Read()[0].Favorite)
+                return 8;
+
             reopened.Delete("1");
             reopened.Save("501", "Laptop");
             if (book.Read().Count != AddressBook.Capacity || book.Read()[^1] != new Computer("501", "Laptop"))

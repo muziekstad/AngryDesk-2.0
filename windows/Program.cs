@@ -3,9 +3,9 @@ using System.Text.RegularExpressions;
 
 namespace AngryDesk;
 
-internal record Computer(string Id, string Name)
+internal record Computer(string Id, string Name, bool Favorite = false)
 {
-    public override string ToString() => Name.Length == 0 ? Id : $"{Name} ({Id})";
+    public override string ToString() => (Favorite ? "★  " : "") + (Name.Length == 0 ? Id : $"{Name}  ·  {Id}");
 }
 
 internal sealed class AddressBook(string path)
@@ -32,7 +32,7 @@ internal sealed class AddressBook(string path)
         string id = NormalizeId(value);
         List<Computer> entries = Read();
         int index = entries.FindIndex(computer => computer.Id == id);
-        Computer computer = new(id, name.Trim());
+        Computer computer = new(id, name.Trim(), index >= 0 && entries[index].Favorite);
         if (index >= 0)
             entries[index] = computer;
         else if (entries.Count < Capacity)
@@ -40,6 +40,17 @@ internal sealed class AddressBook(string path)
         else
             throw new InvalidOperationException("Het adresboek bevat al 500 computers.");
 
+        Write(entries);
+    }
+
+    public void ToggleFavorite(string id)
+    {
+        List<Computer> entries = Read();
+        int index = entries.FindIndex(computer => computer.Id == id);
+        if (index < 0)
+            return;
+
+        entries[index] = entries[index] with { Favorite = !entries[index].Favorite };
         Write(entries);
     }
 
@@ -68,10 +79,20 @@ internal sealed class AddressBook(string path)
 
 internal sealed class MainWindow : Form
 {
+    private static readonly Color Background = Color.FromArgb(14, 23, 40);
+    private static readonly Color PanelColor = Color.FromArgb(24, 39, 62);
+    private static readonly Color Ink = Color.FromArgb(232, 242, 255);
+    private static readonly Color Accent = Color.FromArgb(126, 228, 221);
     private readonly AddressBook book;
-    private readonly TextBox id = new() { Dock = DockStyle.Top, MaxLength = 50 };
-    private readonly TextBox name = new() { Dock = DockStyle.Top, MaxLength = 80 };
-    private readonly ListBox computers = new() { Dock = DockStyle.Fill, IntegralHeight = false };
+    private readonly TextBox id = Input("AngryDesk-ID", 50);
+    private readonly TextBox name = Input("Computernaam (optioneel)", 80);
+    private readonly TextBox search = Input("Zoek op naam of ID", 80);
+    private readonly CheckBox favorites = new() { Text = "Alleen favorieten", AutoSize = true };
+    private readonly ListBox computers = new()
+    {
+        Dock = DockStyle.Fill, IntegralHeight = false, BorderStyle = BorderStyle.None,
+        BackColor = PanelColor, ForeColor = Ink
+    };
     private readonly Label status = new() { AutoSize = true, MaximumSize = new Size(540, 0) };
 
     public MainWindow(AddressBook book, string? deviceId)
@@ -79,36 +100,61 @@ internal sealed class MainWindow : Form
         this.book = book;
         Text = "AngryDesk 2.0";
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(620, 480);
-        MinimumSize = new Size(550, 480);
-        Font = new Font("Segoe UI", 11);
-        BackColor = Color.FromArgb(16, 21, 30);
-        ForeColor = Color.FromArgb(238, 243, 251);
+        ClientSize = new Size(880, 560);
+        MinimumSize = new Size(730, 500);
+        Font = new Font("Segoe UI", 10);
+        BackColor = Background;
+        ForeColor = Ink;
 
-        var layout = new TableLayoutPanel
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24), ColumnCount = 2, RowCount = 2 };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var header = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        header.Controls.Add(Caption("AngryDesk", 28), 0, 0);
+        header.Controls.Add(ActionButton("Instellingen", () => ShowSettings(deviceId)), 1, 0);
+        root.Controls.Add(header, 0, 0);
+        root.SetColumnSpan(header, 2);
+
+        var session = Card();
+        session.Controls.Add(Caption("Deze computer", 16));
+        TextBox identity = Input("", 50);
+        identity.ReadOnly = true;
+        identity.Text = deviceId ?? "Apparaat-ID niet beschikbaar";
+        identity.ForeColor = Accent;
+        session.Controls.Add(identity);
+        var copy = ActionButton("Kopieer apparaat-ID", () => Clipboard.SetText(deviceId!));
+        copy.Enabled = deviceId is not null;
+        session.Controls.Add(copy);
+        session.Controls.Add(Caption("Schermsessie", 16));
+        session.Controls.Add(Caption("Meekijken via het lokale netwerk. De host geeft toestemming."));
+        session.Controls.Add(ActionButton("Schermsessie openen", () =>
         {
-            ColumnCount = 1, RowCount = 11, Dock = DockStyle.Fill, Padding = new Padding(24)
-        };
-        for (int row = 0; row < layout.RowCount; row++)
-            layout.RowStyles.Add(new RowStyle(row == 9 ? SizeType.Percent : SizeType.AutoSize, row == 9 ? 100 : 0));
+            using var window = new ScreenSessionWindow();
+            window.ShowDialog(this);
+        }, primary: true));
+        root.Controls.Add(session, 0, 1);
 
-        Label heading = Caption("AngryDesk 2.0");
-        heading.Font = new Font(Font.FontFamily, 24, FontStyle.Bold);
-        layout.Controls.Add(heading, 0, 0);
-        layout.Controls.Add(Caption("Deze computer"), 0, 1);
-        layout.Controls.Add(new TextBox
-        {
-            Text = deviceId ?? "Apparaat-ID kon niet worden geladen.",
-            ReadOnly = true,
-            Dock = DockStyle.Top
-        }, 0, 2);
-        layout.Controls.Add(Caption("AngryDesk-ID van de andere computer"), 0, 3);
-        layout.Controls.Add(id, 0, 4);
-        layout.Controls.Add(Caption("Computernaam (optioneel)"), 0, 5);
-        layout.Controls.Add(name, 0, 6);
-
+        var address = Card();
+        address.Controls.Add(Caption("Adresboek", 18));
+        address.Controls.Add(search);
+        address.Controls.Add(favorites);
+        address.Controls.Add(computers);
+        address.Controls.Add(id);
+        address.Controls.Add(name);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-        actions.Controls.Add(ActionButton("Opslaan", () => { book.Save(id.Text, name.Text); Reload(); }));
+        actions.Controls.Add(ActionButton("Opslaan", () => { book.Save(id.Text, name.Text); Reload(); }, primary: true));
+        actions.Controls.Add(ActionButton("Favoriet wisselen", () =>
+        {
+            if (computers.SelectedItem is Computer selected)
+            {
+                book.ToggleFavorite(selected.Id);
+                Reload();
+            }
+        }));
         actions.Controls.Add(ActionButton("Verwijderen", () =>
         {
             if (computers.SelectedItem is Computer selected)
@@ -119,13 +165,15 @@ internal sealed class MainWindow : Form
                 name.Clear();
             }
         }));
-        actions.Controls.Add(ActionButton("Schermsessie", () => { using var window = new ScreenSessionWindow(); window.ShowDialog(this); }));
-        layout.Controls.Add(actions, 0, 7);
-        layout.Controls.Add(Caption("Adresboek"), 0, 8);
-        layout.Controls.Add(computers, 0, 9);
-        layout.Controls.Add(status, 0, 10);
-        Controls.Add(layout);
+        address.Controls.Add(actions);
+        address.Controls.Add(status);
+        for (int row = 0; row < address.Controls.Count; row++)
+            address.RowStyles.Add(row == 3 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.AutoSize));
+        root.Controls.Add(address, 1, 1);
+        Controls.Add(root);
 
+        search.TextChanged += (_, _) => Run(Reload);
+        favorites.CheckedChanged += (_, _) => Run(Reload);
         computers.SelectedIndexChanged += (_, _) =>
         {
             if (computers.SelectedItem is Computer selected)
@@ -137,17 +185,57 @@ internal sealed class MainWindow : Form
         Run(Reload);
     }
 
-    private static Label Caption(string text) => new() { Text = text, AutoSize = true };
+    private static TableLayoutPanel Card() => new()
+    {
+        ColumnCount = 1, Dock = DockStyle.Fill, Padding = new Padding(16),
+        Margin = new Padding(4, 14, 8, 0), BackColor = PanelColor
+    };
 
-    private Button ActionButton(string text, Action action)
+    private static TextBox Input(string placeholder, int limit) => new()
+    {
+        Dock = DockStyle.Top, PlaceholderText = placeholder, MaxLength = limit,
+        BackColor = Background, ForeColor = Ink, BorderStyle = BorderStyle.FixedSingle
+    };
+
+    private Label Caption(string text, float size = 10) => new()
+    {
+        Text = text, AutoSize = true, MaximumSize = new Size(290, 0),
+        Font = new Font(Font.FontFamily, size, size > 10 ? FontStyle.Bold : FontStyle.Regular)
+    };
+
+    private Button ActionButton(string text, Action action, bool primary = false)
     {
         var button = new Button
         {
             Text = text, AutoSize = true, FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(168, 206, 255), ForeColor = Color.FromArgb(19, 32, 57)
+            Padding = new Padding(8, 3, 8, 3),
+            BackColor = primary ? Accent : Background, ForeColor = primary ? Background : Ink
         };
+        button.FlatAppearance.BorderSize = 0;
         button.Click += (_, _) => Run(action);
         return button;
+    }
+
+    private void ShowSettings(string? deviceId)
+    {
+        using var settings = new Form
+        {
+            Text = "AngryDesk · Instellingen", StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(460, 320), BackColor = Background, ForeColor = Ink,
+            Font = Font, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false
+        };
+        var details = Card();
+        details.Controls.Add(Caption("Identiteit", 16));
+        var identity = Input("Apparaat-ID niet beschikbaar", 50);
+        identity.ReadOnly = true;
+        identity.Text = deviceId ?? "";
+        details.Controls.Add(identity);
+        details.Controls.Add(Caption("Toegang", 16));
+        details.Controls.Add(Caption("De host moet iedere schermsessie goedkeuren."));
+        details.Controls.Add(Caption("Verbinding", 16));
+        details.Controls.Add(Caption("Lokale schermdeling via TLS 1.3."));
+        settings.Controls.Add(details);
+        settings.ShowDialog(this);
     }
 
     private void Run(Action action)
@@ -166,7 +254,12 @@ internal sealed class MainWindow : Form
     {
         var entries = book.Read();
         computers.Items.Clear();
-        foreach (Computer computer in entries.OrderBy(computer => computer.Name).ThenBy(computer => computer.Id))
+        string query = search.Text.Trim();
+        foreach (Computer computer in entries.Where(computer =>
+            (!favorites.Checked || computer.Favorite) &&
+            (computer.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+             computer.Id.Contains(query, StringComparison.OrdinalIgnoreCase)))
+            .OrderByDescending(computer => computer.Favorite).ThenBy(computer => computer.Name).ThenBy(computer => computer.Id))
             computers.Items.Add(computer);
         status.Text = $"{entries.Count} van {AddressBook.Capacity} computers opgeslagen.";
     }
