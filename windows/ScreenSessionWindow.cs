@@ -21,6 +21,9 @@ internal sealed class ScreenSessionWindow : Form
     private readonly Button host = new() { Text = "Delen aanvragen", AutoSize = true };
     private readonly Button join = new() { Text = "Meekijken", AutoSize = true };
     private readonly Button stop = new() { Text = "Stoppen", AutoSize = true, Enabled = false };
+    private readonly ComboBox displays = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
+    private readonly ComboBox quality = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
+    private readonly Screen[] availableScreens = Screen.AllScreens;
     private CancellationTokenSource? session;
 
     public ScreenSessionWindow(string? deviceId, Action<Guid> recordConnection)
@@ -31,7 +34,17 @@ internal sealed class ScreenSessionWindow : Form
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(840, 580);
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
-        buttons.Controls.AddRange([host, join, stop]);
+        for (int index = 0; index < availableScreens.Length; index++)
+        {
+            Rectangle bounds = availableScreens[index].Bounds;
+            displays.Items.Add($"Scherm {index + 1} ({bounds.Width} × {bounds.Height})");
+        }
+        displays.AccessibleName = "Te delen beeldscherm";
+        displays.SelectedIndex = Array.FindIndex(availableScreens, display => display.Primary);
+        quality.AccessibleName = "Beeldkwaliteit";
+        quality.Items.AddRange(["Compact", "Standaard", "Scherp"]);
+        quality.SelectedIndex = 1;
+        buttons.Controls.AddRange([host, join, stop, displays, quality]);
         Controls.AddRange([screen, status, buttons, invite, endpoint]);
         host.Click += async (_, _) => await RunAsync(ShareAsync);
         join.Click += async (_, _) => await RunAsync(ViewAsync);
@@ -49,7 +62,7 @@ internal sealed class ScreenSessionWindow : Form
     {
         using var cancellation = new CancellationTokenSource();
         session = cancellation;
-        host.Enabled = join.Enabled = false;
+        host.Enabled = join.Enabled = displays.Enabled = quality.Enabled = false;
         stop.Enabled = true;
         try
         {
@@ -69,7 +82,7 @@ internal sealed class ScreenSessionWindow : Form
         finally
         {
             session = null;
-            host.Enabled = join.Enabled = true;
+            host.Enabled = join.Enabled = displays.Enabled = quality.Enabled = true;
             stop.Enabled = false;
             var previous = screen.Image;
             screen.Image = null;
@@ -80,6 +93,15 @@ internal sealed class ScreenSessionWindow : Form
 
     private async Task ShareAsync(CancellationToken cancellationToken)
     {
+        if (displays.SelectedIndex < 0)
+            throw new InvalidOperationException("Kies een aangesloten beeldscherm.");
+        string displayName = availableScreens[displays.SelectedIndex].DeviceName;
+        (int width, long jpegQuality) = quality.SelectedIndex switch
+        {
+            0 => (1024, 55L),
+            2 => (1920, 88L),
+            _ => (1600, 72L)
+        };
         Guid identity = localId ?? throw new InvalidOperationException("Apparaat-ID ontbreekt. Scherm delen is niet beschikbaar.");
         using RSA key = RSA.Create(2048);
         var request = new CertificateRequest("CN=angrydesk-peer", key, HashAlgorithmName.SHA256,
@@ -123,7 +145,9 @@ internal sealed class ScreenSessionWindow : Form
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            byte[] frame = CaptureScreen();
+            Screen display = Screen.AllScreens.FirstOrDefault(item => item.DeviceName == displayName)
+                ?? throw new InvalidOperationException("Het gekozen beeldscherm is losgekoppeld.");
+            byte[] frame = CaptureScreen(display.Bounds, width, jpegQuality);
             BinaryPrimitives.WriteInt32BigEndian(length, frame.Length);
             await stream.WriteAsync(length, cancellationToken);
             await stream.WriteAsync(frame, cancellationToken);
@@ -199,18 +223,20 @@ internal sealed class ScreenSessionWindow : Form
         }
     }
 
-    private static byte[] CaptureScreen()
+    private static byte[] CaptureScreen(Rectangle source, int width, long quality)
     {
-        var source = Screen.PrimaryScreen?.Bounds ?? throw new InvalidOperationException("Geen scherm gevonden.");
         using var capture = new Bitmap(source.Width, source.Height);
         using (Graphics graphics = Graphics.FromImage(capture))
             graphics.CopyFromScreen(source.Location, Point.Empty, source.Size);
 
-        double scale = Math.Min(1d, 1600d / source.Width);
+        double scale = Math.Min(1d, (double)width / source.Width);
         using var resized = new Bitmap(capture, Math.Max(1, (int)(source.Width * scale)),
             Math.Max(1, (int)(source.Height * scale)));
         using var buffer = new MemoryStream();
-        resized.Save(buffer, ImageFormat.Jpeg);
+        ImageCodecInfo jpeg = ImageCodecInfo.GetImageEncoders().First(codec => codec.FormatID == ImageFormat.Jpeg.Guid);
+        using var parameters = new EncoderParameters(1);
+        parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
+        resized.Save(buffer, jpeg, parameters);
         if (buffer.Length > MaxFrameBytes)
             throw new IOException("Het schermbeeld is te groot.");
         return buffer.ToArray();

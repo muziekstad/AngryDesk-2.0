@@ -94,10 +94,10 @@ internal sealed class AddressBook(string path)
 
 internal sealed class MainWindow : Form
 {
-    private static readonly Color Background = Color.FromArgb(14, 23, 40);
-    private static readonly Color PanelColor = Color.FromArgb(24, 39, 62);
-    private static readonly Color Ink = Color.FromArgb(232, 242, 255);
-    private static readonly Color Accent = Color.FromArgb(126, 228, 221);
+    private static readonly Color Background = Color.FromArgb(17, 17, 19);
+    private static readonly Color PanelColor = Color.FromArgb(35, 34, 38);
+    private static readonly Color Ink = Color.FromArgb(250, 248, 249);
+    private static readonly Color Accent = Color.FromArgb(255, 110, 116);
     private readonly AddressBook book;
     private readonly TextBox id = Input("AngryDesk-ID", 50);
     private readonly TextBox name = Input("Computernaam (optioneel)", 80);
