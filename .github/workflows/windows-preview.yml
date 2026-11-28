@@ -1,0 +1,33 @@
+name: AngryDesk Windows preview
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Publish Windows x64 preview
+        shell: pwsh
+        run: |
+          dotnet publish windows/AngryDesk.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output preview
+          if ($LASTEXITCODE -ne 0) { throw 'Windows build failed.' }
+          if (!(Test-Path preview/AngryDesk.exe -PathType Leaf)) { throw 'AngryDesk.exe is missing.' }
+      - name: Test address book and transport in the built executable
+        shell: pwsh
+        run: |
+          $diagnostics = Join-Path $env:RUNNER_TEMP 'angrydesk-self-test.txt'
+          $process = Start-Process preview/AngryDesk.exe -ArgumentList @('--self-test', ('"' + $diagnostics + '"')) -PassThru
+          if (!$process.WaitForExit(30000)) { $process.Kill(); throw 'Self-test timed out.' }
+          if (Test-Path -LiteralPath $diagnostics) { Get-Content -LiteralPath $diagnostics }
+          if ($process.ExitCode -ne 0) { throw "Self-test failed with exit code $($process.ExitCode)." }
+      - name: Scan Windows binaries and verify their SHA-256
+        shell: pwsh
+        run: ./windows/Scan-Preview.ps1 -Directory preview
