@@ -20,9 +20,11 @@ internal sealed class AddressBook(string path)
     public static string NormalizeId(string value)
     {
         string id = value.Trim().Replace(" ", "");
+        if (Guid.TryParseExact(value.Trim(), "D", out Guid deviceId) && deviceId != Guid.Empty)
+            return deviceId.ToString("D");
         return Regex.IsMatch(id, @"\A[0-9]{1,40}\z")
             ? id
-            : throw new ArgumentException("Vul de numerieke AngryDesk-ID van de andere computer in.");
+            : throw new ArgumentException("Vul een geldige AngryDesk-ID in.");
     }
 
     public void Save(string value, string name)
@@ -72,7 +74,7 @@ internal sealed class MainWindow : Form
     private readonly ListBox computers = new() { Dock = DockStyle.Fill, IntegralHeight = false };
     private readonly Label status = new() { AutoSize = true, MaximumSize = new Size(540, 0) };
 
-    public MainWindow(AddressBook book)
+    public MainWindow(AddressBook book, string? deviceId)
     {
         this.book = book;
         Text = "AngryDesk 2.0";
@@ -85,18 +87,25 @@ internal sealed class MainWindow : Form
 
         var layout = new TableLayoutPanel
         {
-            ColumnCount = 1, RowCount = 9, Dock = DockStyle.Fill, Padding = new Padding(24)
+            ColumnCount = 1, RowCount = 11, Dock = DockStyle.Fill, Padding = new Padding(24)
         };
         for (int row = 0; row < layout.RowCount; row++)
-            layout.RowStyles.Add(new RowStyle(row == 7 ? SizeType.Percent : SizeType.AutoSize, row == 7 ? 100 : 0));
+            layout.RowStyles.Add(new RowStyle(row == 9 ? SizeType.Percent : SizeType.AutoSize, row == 9 ? 100 : 0));
 
         Label heading = Caption("AngryDesk 2.0");
         heading.Font = new Font(Font.FontFamily, 24, FontStyle.Bold);
         layout.Controls.Add(heading, 0, 0);
-        layout.Controls.Add(Caption("AngryDesk-ID van de andere computer"), 0, 1);
-        layout.Controls.Add(id, 0, 2);
-        layout.Controls.Add(Caption("Computernaam (optioneel)"), 0, 3);
-        layout.Controls.Add(name, 0, 4);
+        layout.Controls.Add(Caption("Deze computer"), 0, 1);
+        layout.Controls.Add(new TextBox
+        {
+            Text = deviceId ?? "Apparaat-ID kon niet worden geladen.",
+            ReadOnly = true,
+            Dock = DockStyle.Top
+        }, 0, 2);
+        layout.Controls.Add(Caption("AngryDesk-ID van de andere computer"), 0, 3);
+        layout.Controls.Add(id, 0, 4);
+        layout.Controls.Add(Caption("Computernaam (optioneel)"), 0, 5);
+        layout.Controls.Add(name, 0, 6);
 
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
         actions.Controls.Add(ActionButton("Opslaan", () => { book.Save(id.Text, name.Text); Reload(); }));
@@ -110,10 +119,10 @@ internal sealed class MainWindow : Form
                 name.Clear();
             }
         }));
-        layout.Controls.Add(actions, 0, 5);
-        layout.Controls.Add(Caption("Adresboek"), 0, 6);
-        layout.Controls.Add(computers, 0, 7);
-        layout.Controls.Add(status, 0, 8);
+        layout.Controls.Add(actions, 0, 7);
+        layout.Controls.Add(Caption("Adresboek"), 0, 8);
+        layout.Controls.Add(computers, 0, 9);
+        layout.Controls.Add(status, 0, 10);
         Controls.Add(layout);
 
         computers.SelectedIndexChanged += (_, _) =>
@@ -182,6 +191,16 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
         string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AngryDesk");
-        Application.Run(new MainWindow(new AddressBook(Path.Combine(directory, "address-book.json"))));
+        string? deviceId;
+        try
+        {
+            deviceId = DeviceIdentity.LoadOrCreate(directory);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            deviceId = null;
+        }
+
+        Application.Run(new MainWindow(new AddressBook(Path.Combine(directory, "address-book.json")), deviceId));
     }
 }

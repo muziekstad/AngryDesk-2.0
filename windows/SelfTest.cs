@@ -8,6 +8,12 @@ internal static class SelfTest
         Directory.CreateDirectory(directory);
         try
         {
+            string identity = DeviceIdentity.LoadOrCreate(directory);
+            if (!Guid.TryParseExact(identity, "D", out Guid id) || id == Guid.Empty ||
+                DeviceIdentity.LoadOrCreate(directory) != identity ||
+                AddressBook.NormalizeId(identity.ToUpperInvariant()) != identity)
+                return 5;
+
             string path = Path.Combine(directory, "address-book.json");
             var book = new AddressBook(path);
             for (int index = 1; index <= AddressBook.Capacity; index++)
