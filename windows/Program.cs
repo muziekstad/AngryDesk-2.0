@@ -102,8 +102,9 @@ internal sealed class MainWindow : Form
     private readonly TextBox id = Input("AngryDesk-ID", 50);
     private readonly TextBox name = Input("Computernaam (optioneel)", 80);
     private readonly TextBox search = Input("Zoek op naam of ID", 80);
-    private readonly CheckBox recent = new() { Text = "Recent verbonden", AutoSize = true };
-    private readonly CheckBox favorites = new() { Text = "Alleen favorieten", AutoSize = true };
+    private readonly RadioButton recent = ViewButton("Recent", selected: true);
+    private readonly RadioButton favorites = ViewButton("Favorieten");
+    private readonly RadioButton allComputers = ViewButton("Alle computers");
     private readonly ListBox computers = new()
     {
         Dock = DockStyle.Fill, IntegralHeight = false, BorderStyle = BorderStyle.None,
@@ -159,13 +160,18 @@ internal sealed class MainWindow : Form
         address.Controls.Add(Caption("Adresboek", 18));
         address.Controls.Add(search);
         var filters = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-        filters.Controls.AddRange([recent, favorites]);
+        filters.Controls.AddRange([recent, favorites, allComputers]);
         address.Controls.Add(filters);
         address.Controls.Add(computers);
         address.Controls.Add(id);
         address.Controls.Add(name);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-        actions.Controls.Add(ActionButton("Opslaan", () => { book.Save(id.Text, name.Text); Reload(); }, primary: true));
+        actions.Controls.Add(ActionButton("Opslaan", () =>
+        {
+            book.Save(id.Text, name.Text);
+            allComputers.Checked = true;
+            Reload();
+        }, primary: true));
         actions.Controls.Add(ActionButton("Favoriet wisselen", () =>
         {
             if (computers.SelectedItem is Computer selected)
@@ -192,8 +198,8 @@ internal sealed class MainWindow : Form
         Controls.Add(root);
 
         search.TextChanged += (_, _) => Run(Reload);
-        recent.CheckedChanged += (_, _) => Run(Reload);
-        favorites.CheckedChanged += (_, _) => Run(Reload);
+        foreach (RadioButton view in new[] { recent, favorites, allComputers })
+            view.CheckedChanged += (_, _) => { if (view.Checked) Run(Reload); };
         computers.SelectedIndexChanged += (_, _) =>
         {
             if (computers.SelectedItem is Computer selected)
@@ -210,6 +216,19 @@ internal sealed class MainWindow : Form
         ColumnCount = 1, Dock = DockStyle.Fill, Padding = new Padding(16),
         Margin = new Padding(4, 14, 8, 0), BackColor = PanelColor
     };
+
+    private static RadioButton ViewButton(string text, bool selected = false)
+    {
+        var button = new RadioButton
+        {
+            Text = text, Checked = selected, AutoSize = true, Appearance = Appearance.Button,
+            FlatStyle = FlatStyle.Flat, BackColor = Background, ForeColor = Ink,
+            Padding = new Padding(3, 1, 3, 1)
+        };
+        button.FlatAppearance.BorderColor = PanelColor;
+        button.FlatAppearance.CheckedBackColor = Color.FromArgb(112, 37, 45);
+        return button;
+    }
 
     private static TextBox Input(string placeholder, int limit) => new()
     {
@@ -283,7 +302,9 @@ internal sealed class MainWindow : Form
             .OrderByDescending(computer => recent.Checked ? computer.LastConnected : null)
             .ThenByDescending(computer => computer.Favorite).ThenBy(computer => computer.Name).ThenBy(computer => computer.Id))
             computers.Items.Add(computer);
-        status.Text = $"{entries.Count} van {AddressBook.Capacity} computers opgeslagen.";
+        status.Text = computers.Items.Count == 0 && query.Length == 0 && recent.Checked
+            ? "Je eerste geslaagde verbinding verschijnt hier automatisch."
+            : $"{computers.Items.Count} zichtbaar · {entries.Count} van {AddressBook.Capacity} opgeslagen";
     }
 }
 
