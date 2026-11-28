@@ -35,28 +35,31 @@ internal static class SessionTransportTest
 
         Task<System.Net.Security.SslStream> host = SessionTransport.OpenHostAsync(
             server.GetStream(), certificate, cancellationToken);
+        System.Net.Security.SslStream viewer;
         try
         {
-            await using var viewer = await SessionTransport.OpenClientAsync(client.GetStream(), pin, cancellationToken);
-            await using var peer = await host;
-            if (!expectSuccess || viewer.SslProtocol != SslProtocols.Tls13)
-                return false;
-
-            byte[] message = "AngryDesk"u8.ToArray();
-            byte[] received = new byte[message.Length];
-            await viewer.WriteAsync(message, cancellationToken);
-            await peer.ReadExactlyAsync(received, cancellationToken);
-            return message.AsSpan().SequenceEqual(received);
+            viewer = await SessionTransport.OpenClientAsync(client.GetStream(), pin, cancellationToken);
         }
         catch (AuthenticationException) when (!expectSuccess)
         {
             client.Close();
             try
             {
-                await using var peer = await host;
+                await using var rejectedPeer = await host;
             }
             catch (Exception error) when (error is AuthenticationException or IOException) { }
             return true;
         }
+
+        await using var authenticatedViewer = viewer;
+        await using var peer = await host;
+        if (!expectSuccess || viewer.SslProtocol != SslProtocols.Tls13)
+            return false;
+
+        byte[] message = "AngryDesk"u8.ToArray();
+        byte[] received = new byte[message.Length];
+        await viewer.WriteAsync(message, cancellationToken);
+        await peer.ReadExactlyAsync(received, cancellationToken);
+        return message.AsSpan().SequenceEqual(received);
     }
 }
