@@ -12,6 +12,14 @@ permissions:
 jobs:
   windows-build:
     runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: Main
+            label: Hoofd
+          - role: Client
+            label: Client
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -24,7 +32,7 @@ jobs:
       - name: Publish Windows x64 preview
         shell: pwsh
         run: |
-          dotnet publish windows/AngryDesk.csproj --configuration Release --runtime win-x64 --self-contained true --no-restore -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output preview
+          dotnet publish windows/AngryDesk.csproj --configuration Release --runtime win-x64 --self-contained true --no-restore -p:AngryDeskRole=${{ matrix.role }} -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output preview
           if ($LASTEXITCODE -ne 0) { throw 'Windows build failed.' }
           if (!(Test-Path preview/AngryDesk.exe -PathType Leaf)) { throw 'AngryDesk.exe is missing.' }
       - name: Test address book and transport in the built executable
@@ -41,8 +49,8 @@ jobs:
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
           if (!(Test-Path -LiteralPath $compiler)) { throw 'Inno Setup 6 is missing from the runner.' }
           Get-Item -LiteralPath $compiler | Select-Object -ExpandProperty VersionInfo
-          & $compiler windows/AngryDesk.iss
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path preview/AngryDesk-Setup-x64.exe)) { throw 'Installer build failed.' }
+          & $compiler '/DRole=${{ matrix.label }}' windows/AngryDesk.iss
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path preview/AngryDesk-${{ matrix.label }}-Setup-x64.exe)) { throw 'Installer build failed.' }
           Compress-Archive -LiteralPath preview/AngryDesk.exe -DestinationPath preview/AngryDesk-x64.zip
           $zipCheck = Join-Path $env:RUNNER_TEMP 'angrydesk-zip-check'
           Expand-Archive -LiteralPath preview/AngryDesk-x64.zip -DestinationPath $zipCheck
@@ -59,7 +67,7 @@ jobs:
       - name: Install, update and uninstall on the Windows runner
         shell: pwsh
         run: |
-          $location = Join-Path $env:LOCALAPPDATA 'Programs/AngryDesk'
+          $location = Join-Path $env:LOCALAPPDATA 'Programs/AngryDesk-${{ matrix.label }}'
           $exe = Join-Path $location 'AngryDesk.exe'
           $data = Join-Path $env:LOCALAPPDATA 'AngryDesk'
           New-Item -Path $data -ItemType Directory -Force | Out-Null
@@ -67,7 +75,7 @@ jobs:
           'Keep app data during update' | Set-Content -LiteralPath $marker
           $expected = (Get-FileHash preview/AngryDesk.exe).Hash
           for ($attempt = 0; $attempt -lt 2; $attempt++) {
-            $setup = Start-Process preview/AngryDesk-Setup-x64.exe -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru
+            $setup = Start-Process preview/AngryDesk-${{ matrix.label }}-Setup-x64.exe -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru
             if (!$setup.WaitForExit(60000)) { $setup.Kill(); throw 'Installer timed out.' }
             if ($setup.ExitCode -ne 0 -or (Get-FileHash -LiteralPath $exe).Hash -ne $expected) { throw 'Install or update failed.' }
             if (!(Test-Path -LiteralPath $marker)) { throw 'Installer removed app data.' }
@@ -77,3 +85,10 @@ jobs:
           $remove = Start-Process $uninstaller.FullName -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru
           if (!$remove.WaitForExit(60000)) { $remove.Kill(); throw 'Uninstaller timed out.' }
           if ($remove.ExitCode -ne 0 -or (Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $marker)) { throw 'Uninstall failed.' }
+      - name: Upload scanned installers for review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AngryDesk-${{ matrix.label }}-Windows-x64
+          path: preview/AngryDesk-${{ matrix.label }}-Setup-x64.exe
+          if-no-files-found: error
+          retention-days: 7

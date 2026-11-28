@@ -1,16 +1,19 @@
+#ifndef Role
+#define Role "Preview"
+#endif
 [Setup]
-AppId=AngryDesk.WindowsClient
-AppName=AngryDesk
+AppId=AngryDesk.WindowsClient.{#Role}
+AppName=AngryDesk {#Role}
 AppVersion=2.0.0-preview
 AppPublisher=AngryDesk
-DefaultDirName={localappdata}\Programs\AngryDesk
-DefaultGroupName=AngryDesk
+DefaultDirName={localappdata}\Programs\AngryDesk-{#Role}
+DefaultGroupName=AngryDesk {#Role}
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
 OutputDir=..\preview
-OutputBaseFilename=AngryDesk-Setup-x64
+OutputBaseFilename=AngryDesk-{#Role}-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

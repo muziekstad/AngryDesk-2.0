@@ -115,7 +115,7 @@ internal sealed class MainWindow : Form
     public MainWindow(AddressBook book, string? deviceId)
     {
         this.book = book;
-        Text = "AngryDesk 2.0";
+        Text = "AngryDesk " + AppRole.DisplayName;
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(880, 560);
         MinimumSize = new Size(730, 500);
@@ -131,7 +131,7 @@ internal sealed class MainWindow : Form
         var header = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        header.Controls.Add(Caption("AngryDesk", 28), 0, 0);
+        header.Controls.Add(Caption("AngryDesk " + AppRole.DisplayName, 24), 0, 0);
         header.Controls.Add(ActionButton("Instellingen", () => ShowSettings(deviceId)), 1, 0);
         root.Controls.Add(header, 0, 0);
         root.SetColumnSpan(header, 2);
@@ -152,7 +152,8 @@ internal sealed class MainWindow : Form
         {
             using var window = new ScreenSessionWindow(deviceId, remoteId => book.RecordConnection(remoteId, DateTimeOffset.UtcNow));
             window.ShowDialog(this);
-            Reload();
+            if (AppRole.CanView)
+                Reload();
         }, primary: true));
         session.Controls.Add(ActionButton("Videobellen", () =>
         {
@@ -199,7 +200,10 @@ internal sealed class MainWindow : Form
         address.Controls.Add(status);
         for (int row = 0; row < address.Controls.Count; row++)
             address.RowStyles.Add(row == 3 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.AutoSize));
-        root.Controls.Add(address, 1, 1);
+        if (AppRole.CanView)
+            root.Controls.Add(address, 1, 1);
+        else
+            root.SetColumnSpan(session, 2);
         Controls.Add(root);
 
         search.TextChanged += (_, _) => Run(Reload);
@@ -213,7 +217,8 @@ internal sealed class MainWindow : Form
                 name.Text = selected.Name;
             }
         };
-        Run(Reload);
+        if (AppRole.CanView)
+            Run(Reload);
     }
 
     private static TableLayoutPanel Card() => new()

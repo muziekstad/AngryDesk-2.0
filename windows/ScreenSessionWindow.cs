@@ -44,6 +44,8 @@ internal sealed class ScreenSessionWindow : Form
         quality.AccessibleName = "Beeldkwaliteit";
         quality.Items.AddRange(["Compact", "Standaard", "Scherp"]);
         quality.SelectedIndex = 1;
+        host.Visible = displays.Visible = quality.Visible = AppRole.CanHost;
+        join.Visible = AppRole.CanView;
         buttons.Controls.AddRange([host, join, stop, displays, quality]);
         Controls.AddRange([screen, status, buttons, invite, endpoint]);
         host.Click += async (_, _) => await RunAsync(ShareAsync);
