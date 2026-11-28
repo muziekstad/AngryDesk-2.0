@@ -41,6 +41,16 @@ internal static class SelfTest
             if (book.Read().Count != AddressBook.Capacity || book.Read()[^1] != new Computer("501", "Laptop"))
                 return 3;
 
+            var history = new AddressBook(Path.Combine(directory, "history.json"));
+            var connected = DateTimeOffset.UtcNow;
+            history.RecordConnection(id, connected);
+            history.Save(identity, "Werkcomputer");
+            history.ToggleFavorite(identity);
+            history.RecordConnection(id, connected.AddMinutes(1));
+            var saved = history.Read();
+            if (saved.Count != 1 || saved[0] != new Computer(identity, "Werkcomputer", true, connected.AddMinutes(1)))
+                return 9;
+
             try
             {
                 AddressBook.NormalizeId("--password");

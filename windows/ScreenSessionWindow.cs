@@ -11,6 +11,9 @@ internal sealed class ScreenSessionWindow : Form
 {
     private const int MaxFrameBytes = 4 * 1024 * 1024;
     private const int TokenBytes = 32;
+    private const byte SessionAcceptedWithIdentity = 2;
+    private readonly Guid? localId;
+    private readonly Action<Guid> recordConnection;
     private readonly TextBox endpoint = new() { Dock = DockStyle.Top, PlaceholderText = "Lokaal IPv4-adres:poort" };
     private readonly TextBox invite = new() { Dock = DockStyle.Top, PlaceholderText = "Tijdelijke uitnodiging", MaxLength = 128 };
     private readonly PictureBox screen = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom };
@@ -20,8 +23,10 @@ internal sealed class ScreenSessionWindow : Form
     private readonly Button stop = new() { Text = "Stoppen", AutoSize = true, Enabled = false };
     private CancellationTokenSource? session;
 
-    public ScreenSessionWindow()
+    public ScreenSessionWindow(string? deviceId, Action<Guid> recordConnection)
     {
+        localId = Guid.TryParse(deviceId, out Guid parsed) && parsed != Guid.Empty ? parsed : null;
+        this.recordConnection = recordConnection;
         Text = "AngryDesk – Schermsessie";
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(840, 580);
@@ -75,6 +80,7 @@ internal sealed class ScreenSessionWindow : Form
 
     private async Task ShareAsync(CancellationToken cancellationToken)
     {
+        Guid identity = localId ?? throw new InvalidOperationException("Apparaat-ID ontbreekt. Scherm delen is niet beschikbaar.");
         using RSA key = RSA.Create(2048);
         var request = new CertificateRequest("CN=angrydesk-peer", key, HashAlgorithmName.SHA256,
             RSASignaturePadding.Pkcs1);
@@ -111,7 +117,8 @@ internal sealed class ScreenSessionWindow : Form
 
         invite.Clear();
         status.Text = "Scherm wordt gedeeld. Klik op Stoppen om direct te beëindigen.";
-        await stream.WriteAsync(new byte[] { 1 }, cancellationToken);
+        await stream.WriteAsync(new byte[] { SessionAcceptedWithIdentity }, cancellationToken);
+        await stream.WriteAsync(identity.ToByteArray(), cancellationToken);
         byte[] length = new byte[sizeof(int)];
         while (true)
         {
@@ -144,10 +151,23 @@ internal sealed class ScreenSessionWindow : Form
         status.Text = "Wachten op toestemming van de host.";
         byte[] accepted = new byte[1];
         await stream.ReadExactlyAsync(accepted, cancellationToken);
-        if (accepted[0] != 1)
+        if (accepted[0] is not (1 or SessionAcceptedWithIdentity))
             throw new IOException("De host heeft geen toestemming gegeven.");
 
-        status.Text = "Schermsessie actief.";
+        Guid remoteId = Guid.Empty;
+        if (accepted[0] == SessionAcceptedWithIdentity)
+        {
+            byte[] identity = new byte[16];
+            await stream.ReadExactlyAsync(identity, cancellationToken);
+            remoteId = new Guid(identity);
+            if (remoteId == Guid.Empty)
+                throw new IOException("De host stuurde een ongeldige apparaat-ID.");
+        }
+
+        status.Text = remoteId == Guid.Empty
+            ? "Schermsessie actief. Deze hostversie geeft geen apparaat-ID door."
+            : "Schermsessie actief.";
+        bool firstFrame = true;
         byte[] length = new byte[sizeof(int)];
         while (true)
         {
@@ -163,6 +183,19 @@ internal sealed class ScreenSessionWindow : Form
             var previous = screen.Image;
             screen.Image = new Bitmap(decoded);
             previous?.Dispose();
+            if (firstFrame && remoteId != Guid.Empty)
+            {
+                firstFrame = false;
+                try
+                {
+                    recordConnection(remoteId);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                    System.Text.Json.JsonException or InvalidOperationException)
+                {
+                    status.Text = $"Schermsessie actief. Opslaan mislukt: {error.Message}";
+                }
+            }
         }
     }
 

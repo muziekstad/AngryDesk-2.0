@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 
 namespace AngryDesk;
 
-internal record Computer(string Id, string Name, bool Favorite = false)
+internal record Computer(string Id, string Name, bool Favorite = false, DateTimeOffset? LastConnected = null)
 {
     public override string ToString() => (Favorite ? "★  " : "") + (Name.Length == 0 ? Id : $"{Name}  ·  {Id}");
 }
@@ -32,13 +32,28 @@ internal sealed class AddressBook(string path)
         string id = NormalizeId(value);
         List<Computer> entries = Read();
         int index = entries.FindIndex(computer => computer.Id == id);
-        Computer computer = new(id, name.Trim(), index >= 0 && entries[index].Favorite);
+        Computer computer = index >= 0 ? entries[index] with { Name = name.Trim() } : new(id, name.Trim());
         if (index >= 0)
             entries[index] = computer;
         else if (entries.Count < Capacity)
             entries.Add(computer);
         else
             throw new InvalidOperationException("Het adresboek bevat al 500 computers.");
+
+        Write(entries);
+    }
+
+    public void RecordConnection(Guid deviceId, DateTimeOffset connectedAt)
+    {
+        string id = NormalizeId(deviceId.ToString("D"));
+        List<Computer> entries = Read();
+        int index = entries.FindIndex(computer => computer.Id == id);
+        if (index >= 0)
+            entries[index] = entries[index] with { LastConnected = connectedAt };
+        else if (entries.Count < Capacity)
+            entries.Add(new Computer(id, "", LastConnected: connectedAt));
+        else
+            throw new InvalidOperationException("Adresboek vol. Verwijder een computer om nieuwe verbindingen op te slaan.");
 
         Write(entries);
     }
@@ -87,6 +102,7 @@ internal sealed class MainWindow : Form
     private readonly TextBox id = Input("AngryDesk-ID", 50);
     private readonly TextBox name = Input("Computernaam (optioneel)", 80);
     private readonly TextBox search = Input("Zoek op naam of ID", 80);
+    private readonly CheckBox recent = new() { Text = "Recent verbonden", AutoSize = true };
     private readonly CheckBox favorites = new() { Text = "Alleen favorieten", AutoSize = true };
     private readonly ListBox computers = new()
     {
@@ -133,15 +149,18 @@ internal sealed class MainWindow : Form
         session.Controls.Add(Caption("Meekijken via het lokale netwerk. De host geeft toestemming."));
         session.Controls.Add(ActionButton("Schermsessie openen", () =>
         {
-            using var window = new ScreenSessionWindow();
+            using var window = new ScreenSessionWindow(deviceId, remoteId => book.RecordConnection(remoteId, DateTimeOffset.UtcNow));
             window.ShowDialog(this);
+            Reload();
         }, primary: true));
         root.Controls.Add(session, 0, 1);
 
         var address = Card();
         address.Controls.Add(Caption("Adresboek", 18));
         address.Controls.Add(search);
-        address.Controls.Add(favorites);
+        var filters = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
+        filters.Controls.AddRange([recent, favorites]);
+        address.Controls.Add(filters);
         address.Controls.Add(computers);
         address.Controls.Add(id);
         address.Controls.Add(name);
@@ -173,6 +192,7 @@ internal sealed class MainWindow : Form
         Controls.Add(root);
 
         search.TextChanged += (_, _) => Run(Reload);
+        recent.CheckedChanged += (_, _) => Run(Reload);
         favorites.CheckedChanged += (_, _) => Run(Reload);
         computers.SelectedIndexChanged += (_, _) =>
         {
@@ -256,10 +276,12 @@ internal sealed class MainWindow : Form
         computers.Items.Clear();
         string query = search.Text.Trim();
         foreach (Computer computer in entries.Where(computer =>
+            (!recent.Checked || computer.LastConnected.HasValue) &&
             (!favorites.Checked || computer.Favorite) &&
             (computer.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
              computer.Id.Contains(query, StringComparison.OrdinalIgnoreCase)))
-            .OrderByDescending(computer => computer.Favorite).ThenBy(computer => computer.Name).ThenBy(computer => computer.Id))
+            .OrderByDescending(computer => recent.Checked ? computer.LastConnected : null)
+            .ThenByDescending(computer => computer.Favorite).ThenBy(computer => computer.Name).ThenBy(computer => computer.Id))
             computers.Items.Add(computer);
         status.Text = $"{entries.Count} van {AddressBook.Capacity} computers opgeslagen.";
     }
