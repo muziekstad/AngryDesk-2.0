@@ -154,6 +154,11 @@ internal sealed class MainWindow : Form
             window.ShowDialog(this);
             Reload();
         }, primary: true));
+        session.Controls.Add(ActionButton("Videobellen", () =>
+        {
+            using var call = new VideoCallWindow();
+            call.ShowDialog(this);
+        }));
         root.Controls.Add(session, 0, 1);
 
         var address = Card();
