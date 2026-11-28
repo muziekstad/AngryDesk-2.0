@@ -119,6 +119,7 @@ internal sealed class MainWindow : Form
                 name.Clear();
             }
         }));
+        actions.Controls.Add(ActionButton("Schermsessie", () => { using var window = new ScreenSessionWindow(); window.ShowDialog(this); }));
         layout.Controls.Add(actions, 0, 7);
         layout.Controls.Add(Caption("Adresboek"), 0, 8);
         layout.Controls.Add(computers, 0, 9);
