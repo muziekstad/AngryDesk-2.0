@@ -18,6 +18,7 @@ jobs:
       - name: Check browser JavaScript
         run: |
           node --check client.js
+          node --check video.mjs
           node --check address-book.mjs
           node --check address-book-ui.mjs
           node address-book.test.mjs
