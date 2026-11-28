@@ -14,8 +14,12 @@ internal static class SessionTransportTest
         using RSA key = RSA.Create(2048);
         var request = new CertificateRequest("CN=angrydesk-peer", key, HashAlgorithmName.SHA256,
             RSASignaturePadding.Pkcs1);
-        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),
+        using var generated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),
             DateTimeOffset.UtcNow.AddMinutes(15));
+        // Schannel needs access to the private key through the Windows key store.
+        byte[] pfx = generated.Export(X509ContentType.Pfx);
+        using var certificate = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.UserKeySet);
+        CryptographicOperations.ZeroMemory(pfx);
         byte[] pin = SessionTransport.Fingerprint(certificate);
         if (!await CheckAsync(certificate, pin, expectSuccess: true, cancellation.Token))
             return false;

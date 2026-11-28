@@ -176,9 +176,17 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        if (args is ["--self-test"])
+        if (args is ["--self-test", string diagnostics])
         {
-            Environment.ExitCode = SelfTest.Run();
+            try
+            {
+                Environment.ExitCode = SelfTest.Run();
+            }
+            catch (Exception error)
+            {
+                File.WriteAllText(diagnostics, error.ToString());
+                Environment.ExitCode = 7;
+            }
             return;
         }
 

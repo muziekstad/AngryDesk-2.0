@@ -20,11 +20,13 @@ jobs:
           dotnet publish windows/AngryDesk.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output preview
           if ($LASTEXITCODE -ne 0) { throw 'Windows build failed.' }
           if (!(Test-Path preview/AngryDesk.exe -PathType Leaf)) { throw 'AngryDesk.exe is missing.' }
-      - name: Test address book in the built executable
+      - name: Test address book and transport in the built executable
         shell: pwsh
         run: |
-          $process = Start-Process preview/AngryDesk.exe -ArgumentList '--self-test' -PassThru
+          $diagnostics = Join-Path $env:RUNNER_TEMP 'angrydesk-self-test.txt'
+          $process = Start-Process preview/AngryDesk.exe -ArgumentList @('--self-test', ('"' + $diagnostics + '"')) -PassThru
           if (!$process.WaitForExit(30000)) { $process.Kill(); throw 'Self-test timed out.' }
+          if (Test-Path -LiteralPath $diagnostics) { Get-Content -LiteralPath $diagnostics }
           if ($process.ExitCode -ne 0) { throw "Self-test failed with exit code $($process.ExitCode)." }
       - name: Scan Windows binaries and verify their SHA-256
         shell: pwsh
