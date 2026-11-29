@@ -1,0 +1,157 @@
+using System.Net.WebSockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using AngryDesk;
+using Org.BouncyCastle.Crypto;
+
+// The private relay harness starts a fresh WSS listener and supplies its public certificate.
+if (args.Length != 3)
+    throw new ArgumentException("Expected a loopback WSS URI, DER certificate and base64 frame marker.");
+var endpoint = new Uri(args[0]);
+using var certificate = X509CertificateLoader.LoadCertificateFromFile(args[1]);
+byte[] marker = Convert.FromBase64String(args[2]);
+Require(marker.Length == 32, "Unexpected marker size.");
+
+using var untrustedHttp = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false };
+using var untrustedInvoker = new HttpMessageInvoker(untrustedHttp);
+using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+{
+    var untrusted = InternetRelay.ForLoopback(endpoint, untrustedInvoker);
+    try
+    {
+        using var stream = await untrusted.JoinByCodeAsync(Invitation.CreateCode(), deadline.Token);
+        throw new InvalidOperationException("WSS accepted the untrusted relay.");
+    }
+    catch (WebSocketException error) when (HasCertificateError(error)) { }
+}
+Console.WriteLine("PASS WSS rejected the untrusted relay certificate");
+
+using var http = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false };
+http.SslOptions.CertificateChainPolicy = new X509ChainPolicy { TrustMode = X509ChainTrustMode.CustomRootTrust };
+http.SslOptions.CertificateChainPolicy.CustomTrustStore.Add(certificate);
+using var trustedInvoker = new HttpMessageInvoker(http);
+var relay = InternetRelay.ForLoopback(endpoint, trustedInvoker);
+await TestWrongCodeAsync(relay);
+await TestConsentAsync(relay, marker, allow: false);
+await TestConsentAsync(relay, marker, allow: true);
+
+static async Task TestWrongCodeAsync(InternetRelay relay)
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+    string code = Invitation.CreateCode();
+    string wrong = code[..^1] + (code[^1] == '0' ? '1' : '0');
+    Require(Invitation.Locator(code).SequenceEqual(Invitation.Locator(wrong)), "Test requires a matching locator.");
+    var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    Task host = ScreenSession.ShareAsync(relay, code, Guid.NewGuid(), ready.SetResult,
+        () => throw Unexpected(), () => throw Unexpected(), deadline.Token);
+    await ReadyOrFailureAsync(ready.Task, host, deadline.Token);
+    Task viewer = ScreenSession.ViewAsync(relay, wrong, () => throw Unexpected(), _ => throw Unexpected(),
+        _ => throw Unexpected(), deadline.Token);
+    Exception[] errors = await Task.WhenAll(AuthFailureAsync(host), AuthFailureAsync(viewer)).WaitAsync(deadline.Token);
+    Require(errors.Any(e => e is CryptoException), "Wrong invitation did not fail cryptographic authentication.");
+    Console.WriteLine("PASS same locator, wrong invitation secret rejected before consent");
+}
+
+static async Task<Exception> AuthFailureAsync(Task task)
+{
+    try { await task; }
+    catch (Exception error) when (error is CryptoException or IOException or WebSocketException) { return error; }
+    throw new InvalidOperationException("Wrong invitation was accepted.");
+}
+
+static async Task TestConsentAsync(InternetRelay relay, byte[] marker, bool allow)
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+    using var hostStop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+    string code = Invitation.CreateCode();
+    Guid identity = Guid.NewGuid();
+    byte[] payload = RandomNumberGenerator.GetBytes(96 * 1024);
+    marker.CopyTo(payload, 0);
+    var registered = Signal();
+    var prompted = Signal();
+    var waiting = Signal();
+    var received = Signal();
+    var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    int captured = 0, accepted = 0;
+    Task host = ScreenSession.ShareAsync(relay, code, identity, registered.SetResult,
+        () => { prompted.SetResult(); return decision.Task.WaitAsync(hostStop.Token); },
+        () =>
+        {
+            Require(decision.Task.IsCompletedSuccessfully && decision.Task.Result, "Captured without consent.");
+            Interlocked.Increment(ref captured);
+            return payload;
+        }, hostStop.Token);
+    await ReadyOrFailureAsync(registered.Task, host, deadline.Token);
+    Task viewer = ScreenSession.ViewAsync(relay, code, waiting.SetResult, id =>
+    {
+        Require(decision.Task.IsCompletedSuccessfully && decision.Task.Result, "Accepted without consent.");
+        Require(id == identity, "Unexpected peer identity.");
+        Interlocked.Increment(ref accepted);
+    }, bytes =>
+    {
+        Require(Volatile.Read(ref accepted) == 1 && bytes.AsSpan().SequenceEqual(payload), "Incorrect frame.");
+        received.TrySetResult();
+    }, deadline.Token);
+
+    Task bothReady = Task.WhenAll(prompted.Task, waiting.Task);
+    await Task.WhenAny(bothReady, host, viewer).WaitAsync(deadline.Token);
+    if (!bothReady.IsCompletedSuccessfully)
+        await (host.IsCompleted ? host : viewer);
+    Require(bothReady.IsCompletedSuccessfully, "Session closed before the consent prompt.");
+    await Task.Delay(200, deadline.Token);
+    Require(!host.IsCompleted && !viewer.IsCompleted && captured == 0 && accepted == 0 && !received.Task.IsCompleted,
+        "Data or identity passed while the consent decision was pending.");
+    decision.SetResult(allow);
+
+    if (allow)
+    {
+        await ReadyOrFailureAsync(received.Task, viewer, deadline.Token);
+        hostStop.Cancel(); // Same cancellation signal as the Stop button. Leave the viewer running.
+        try { await host.WaitAsync(TimeSpan.FromSeconds(8)); throw Unexpected(); }
+        catch (OperationCanceledException) when (hostStop.IsCancellationRequested && !deadline.IsCancellationRequested) { }
+    }
+    else
+        await host.WaitAsync(TimeSpan.FromSeconds(8));
+
+    // Only peer EOF/transport closure counts. A timeout or cancelling the viewer fails the test.
+    try { await viewer.WaitAsync(TimeSpan.FromSeconds(8)); throw Unexpected(); }
+    catch (Exception error) when (error is EndOfStreamException or WebSocketException ||
+        error is IOException { InnerException: WebSocketException }) { }
+
+    if (allow)
+    {
+        Require(captured > 0 && accepted == 1 && received.Task.IsCompletedSuccessfully, "Frame was not delivered.");
+        Console.WriteLine("PASS explicit consent, correct peer ID, exact 96 KiB frame, host Stop observed by viewer");
+    }
+    else
+    {
+        Require(captured == 0 && accepted == 0 && !received.Task.IsCompleted, "Denied session disclosed data.");
+        Console.WriteLine("PASS explicit refusal closed the viewer before identity or frame delivery");
+    }
+}
+
+static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+static async Task ReadyOrFailureAsync(Task signal, Task operation, CancellationToken token)
+{
+    await Task.WhenAny(signal, operation).WaitAsync(token);
+    if (!signal.IsCompletedSuccessfully)
+    {
+        await operation;
+        throw Unexpected();
+    }
+}
+
+static bool HasCertificateError(Exception error)
+{
+    for (Exception? cause = error; cause != null; cause = cause.InnerException)
+        if (cause is AuthenticationException) return true;
+    return false;
+}
+
+static InvalidOperationException Unexpected() => new("Session reached an unexpected protocol stage.");
+static void Require(bool condition, string message)
+{
+    if (!condition) throw new InvalidOperationException(message);
+}
