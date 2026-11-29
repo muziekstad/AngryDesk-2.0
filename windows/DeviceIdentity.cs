@@ -49,7 +49,22 @@ internal static class DeviceIdentity
 
     private static string ReadId(string path)
     {
-        string stored = File.ReadAllText(path).Trim();
+        string stored;
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                // A different process may still hold its rename handle after publishing the complete file.
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                using var reader = new StreamReader(file);
+                stored = reader.ReadToEnd().Trim();
+                break;
+            }
+            catch (IOException ex) when (attempt < 8 && (ex.HResult & 0xffff) is 32 or 33)
+            {
+                Thread.Sleep(25);
+            }
+        }
         if (!Guid.TryParseExact(stored, "D", out Guid id) || id == Guid.Empty)
             throw new IOException("Ongeldige opgeslagen apparaat-ID.");
 
