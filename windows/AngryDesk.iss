@@ -4,7 +4,9 @@
 [Setup]
 AppId=AngryDesk.WindowsClient.{#Role}
 AppName=AngryDesk {#Role}
-AppVersion=2.0.0-preview
+AppVersion=2.1.0
+VersionInfoVersion=2.1.0.0
+VersionInfoProductVersion=2.1.0.0
 AppPublisher=AngryDesk
 DefaultDirName={localappdata}\Programs\AngryDesk-{#Role}
 DefaultGroupName=AngryDesk {#Role}

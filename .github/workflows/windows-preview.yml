@@ -3,7 +3,7 @@ name: AngryDesk Windows preview
 on:
   pull_request:
   push:
-    branches: [development/2.0]
+    branches: [development/2.0, release/windows-2.1.0]
   workflow_dispatch:
 
 permissions:
@@ -92,3 +92,30 @@ jobs:
           path: preview/AngryDesk-${{ matrix.label }}-Setup-x64.exe
           if-no-files-found: error
           retention-days: 7
+
+  publish-windows-210:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/windows-2.1.0'
+    needs: windows-build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Publish both scanned Windows installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p downloads
+          for role in Hoofd Client; do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+              --name "AngryDesk-${role}-Windows-x64" --dir "$RUNNER_TEMP/$role"
+            install -m 644 "$RUNNER_TEMP/$role/AngryDesk-${role}-Setup-x64.exe" \
+              "downloads/AngryDesk-2.1.0-${role}-Setup-x64.exe"
+          done
+          (cd downloads && sha256sum *.exe > SHA256SUMS.txt)
+          cat downloads/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+          gh release create v2.1.0 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'AngryDesk 2.1.0 voor Windows' \
+            --notes 'Installeer Hoofd op de pc van de helper en Cliënt op de pc die wordt gedeeld. Na het invoeren van de achtcijferige code kiest de eigenaar of de helper mag meekijken of ook de muis en het toetsenbord mag bedienen.' \
+            downloads/*

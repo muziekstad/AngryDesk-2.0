@@ -117,7 +117,7 @@ internal sealed class MainWindow : Form
     public MainWindow(AddressBook book, string? deviceId)
     {
         this.book = book;
-        Text = "AngryDesk " + AppRole.DisplayName;
+        Text = $"AngryDesk {AppRole.DisplayName} {typeof(MainWindow).Assembly.GetName().Version!.ToString(3)}";
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(880, 560);
         MinimumSize = new Size(730, 500);
