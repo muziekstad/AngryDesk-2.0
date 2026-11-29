@@ -141,9 +141,11 @@ internal static class DesktopRoundTrip
             if (first != changed.Task) throw new Exception("Session closed before the viewer received the changed desktop.");
             // An offscreen viewer keeps the helper and target from competing for native
             // focus and mouse capture on this single Windows runner.
-            await CaptionTarget.MinimizeAsync(viewer, InViewer, desktop, deadline.Token);
-            phase = 3;
-            await restoredDesktop.Task.WaitAsync(deadline.Token);
+            await CaptionTarget.MinimizeAsync(viewer, InViewer, desktop, async () =>
+            {
+                phase = 3;
+                await restoredDesktop.Task.WaitAsync(deadline.Token);
+            }, deadline.Token);
             Console.WriteLine("PASS remote native minimize and restored underlying desktop rendered over the same session");
             if (!withPassword)
             {
