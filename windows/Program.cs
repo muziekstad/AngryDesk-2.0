@@ -206,25 +206,51 @@ internal sealed class MainWindow : Form
             {
                 passwordStore = new PasswordStore(book.DirectoryName, deviceNumber);
                 receiver = new PasswordReceiver(this, device, message => availability.Text = message, relay);
+                var requestPreference = Path.Combine(book.DirectoryName, "confirm-connections");
+                var resume = ActionButton("Met vast wachtwoord beschikbaar maken", null);
+                resume.Visible = false;
                 session.Controls.Add(ActionButton("Wachtwoord instellen / wijzigen", () =>
                 {
                     var profile = PasswordDialog.Ask(this, deviceNumber, setup: true);
                     if (profile is null) return;
                     passwordStore.Save(profile);
+                    File.Delete(requestPreference);
+                    resume.Text = "Met vast wachtwoord beschikbaar maken";
+                    resume.Visible = true;
                     _ = receiver.SetAsync(profile);
                 }, primary: true));
                 var accessButtons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-                accessButtons.Controls.Add(ActionButton("Beschikbaar maken", () =>
+                resume.Click += (_, _) => Run(() =>
                 {
-                    if (receiver.Enabled) return;
+                    if (receiver.Enabled && !receiver.AcceptingRequests) return;
                     var profile = passwordStore.Load() ?? throw new InvalidOperationException("Stel eerst een wachtwoord in.");
+                    if (profile.Access != SessionAccess.Control)
+                    {
+                        // The previous grant allowed viewing only. This local click authorizes control.
+                        profile = profile with { Access = SessionAccess.Control };
+                        passwordStore.Save(profile);
+                        resume.Text = "Met vast wachtwoord beschikbaar maken";
+                    }
+                    File.Delete(requestPreference);
                     _ = receiver.SetAsync(profile);
-                }));
-                accessButtons.Controls.Add(ActionButton("Wachtwoordtoegang uitzetten", () =>
+                });
+                accessButtons.Controls.Add(ActionButton("Verbindingsverzoeken ontvangen", () =>
                 {
-                    passwordStore.Remove();
+                    Directory.CreateDirectory(book.DirectoryName);
+                    using (File.Open(requestPreference, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read)) { }
+                    if (!receiver.Enabled || !receiver.AcceptingRequests) _ = receiver.SetAsync(null, requests: true);
+                }));
+                accessButtons.Controls.Add(resume);
+                accessButtons.Controls.Add(ActionButton("Toegang uitzetten", () =>
+                {
+                    if (Directory.Exists(book.DirectoryName))
+                    {
+                        File.Delete(requestPreference);
+                        passwordStore.Remove();
+                    }
+                    resume.Visible = false;
                     _ = receiver.SetAsync(null);
-                    availability.Text = "Wachtwoordtoegang uitgeschakeld.";
+                    availability.Text = "Toegang uitgeschakeld.";
                 }));
                 session.Controls.Add(accessButtons);
                 session.Controls.Add(availability);
@@ -232,9 +258,23 @@ internal sealed class MainWindow : Form
                 {
                     try
                     {
+                        if (File.Exists(requestPreference))
+                        {
+                            _ = receiver.SetAsync(null, requests: true);
+                            var stored = passwordStore.Load();
+                            resume.Visible = stored is not null;
+                            if (stored?.Access == SessionAccess.View) resume.Text = "Bediening activeren";
+                            return;
+                        }
                         var profile = passwordStore.Load();
-                        if (profile is not null) _ = receiver.SetAsync(profile);
-                        else availability.Text = "Wachtwoordtoegang is uit.";
+                        if (profile is null) { availability.Text = "Ontvang verbindingsverzoeken of stel een eigen wachtwoord in."; return; }
+                        resume.Visible = true;
+                        if (profile.Access == SessionAccess.Control) _ = receiver.SetAsync(profile);
+                        else
+                        {
+                            resume.Text = "Bediening activeren";
+                            availability.Text = "Je bestaande wachtwoord gaf alleen kijktoegang. Klik op ‘Bediening activeren’ om met dit wachtwoord ook muis en toetsenbord toe te staan.";
+                        }
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
                     { availability.Text = "Wachtwoordtoegang is uit. Stel het wachtwoord opnieuw in."; }
@@ -251,26 +291,7 @@ internal sealed class MainWindow : Form
                     Close();
                 };
             }
-            var manual = ActionButton("Eenmalige code · Scherm delen", null);
-            manual.Click += async (_, _) =>
-            {
-                bool resume = receiver?.Enabled == true;
-                manual.Enabled = false;
-                if (receiver is not null) await receiver.SetAsync(null);
-                if (closing || IsDisposed) return;
-                using var window = new ScreenSessionWindow(deviceId,
-                    remoteId => book.RecordConnection(remoteId, DateTimeOffset.UtcNow), relay: relay);
-                // Leave the shared desktop free of the main window. The session keeps its own taskbar button.
-                Hide();
-                try { window.ShowDialog(this); }
-                finally
-                {
-                    Show(); Activate();
-                    manual.Enabled = true;
-                    if (resume && !closing && passwordStore is not null) Run(() => _ = receiver!.SetAsync(passwordStore.Load()));
-                }
-            };
-            session.Controls.Add(manual);
+
         }
         session.Controls.Add(ActionButton("Videobellen", () =>
         {
@@ -372,17 +393,19 @@ internal sealed class MainWindow : Form
 
     private void ConnectTo(string address, string? localId, string? savedId = null)
     {
+        RequestedDevice? request = null;
         PasswordKey? key = null;
         if (PasswordKey.IsNumber(address))
         {
             Guid? expected = Guid.TryParse(savedId, out var guid) ? guid : null;
-            var entered = PasswordDialog.Ask(this, address, setup: false, expected);
-            if (entered is null) return;
-            key = entered.Key;
+            var entered = PasswordDialog.AskToConnect(this, address, expected, out bool askOwner);
+            if (askOwner) request = new RequestedDevice(address, expected);
+            else if (entered is not null) key = entered.Key;
+            else return;
         }
         else if (!Invitation.IsCode(address) || savedId is not null)
             throw new ArgumentException("Vul het vaste pc-nummer van 12 cijfers of de eenmalige code van 8 cijfers in.");
-        using var window = new ScreenSessionWindow(localId, id => book.RecordConnection(id, DateTimeOffset.UtcNow), address, key, relay);
+        using var window = new ScreenSessionWindow(localId, id => book.RecordConnection(id, DateTimeOffset.UtcNow), address, key, relay, request);
         window.ShowDialog(this);
         Reload();
     }
@@ -446,9 +469,9 @@ internal sealed class MainWindow : Form
         identity.Text = deviceId ?? "";
         details.Controls.Add(identity);
         details.Controls.Add(Caption("Toegang", 16));
-        details.Controls.Add(Caption("Cliënt bepaalt of een eenmalige uitnodiging of een ingesteld wachtwoord toegang geeft."));
+        details.Controls.Add(Caption("Cliënt laat de eigenaar per verzoek toestemming geven of een eigen vast wachtwoord instellen."));
         details.Controls.Add(Caption("Verbinding", 16));
-        details.Controls.Add(Caption("Meekijken of bedienen via de versleutelde verbinding. De delende pc bepaalt de toegangsrechten."));
+        details.Controls.Add(Caption("Na toestemming kan de helper via de versleutelde verbinding klikken en typen."));
         settings.Controls.Add(details);
         settings.ShowDialog(this);
     }
@@ -516,7 +539,8 @@ internal static class Program
         string? deviceId;
         try
         {
-            deviceId = DeviceIdentity.LoadOrCreate(directory);
+            string shared = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "AngryDesk");
+            deviceId = DeviceIdentity.LoadForMachine(shared, directory);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

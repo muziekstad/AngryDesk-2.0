@@ -14,7 +14,11 @@ internal static class DeviceIdentity
         return value.ToString("D12", CultureInfo.InvariantCulture);
     }
 
-    public static string LoadOrCreate(string directory)
+    public static string LoadOrCreate(string directory) => Load(directory, null);
+    internal static string LoadForMachine(string commonDirectory, string profileDirectory) =>
+        Load(commonDirectory, Path.Combine(profileDirectory, "device-id"));
+
+    private static string Load(string directory, string? legacyPath)
     {
         Directory.CreateDirectory(directory);
         string path = Path.Combine(directory, "device-id");
@@ -23,7 +27,8 @@ internal static class DeviceIdentity
             string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                File.WriteAllText(temporary, Guid.NewGuid().ToString("D"));
+                string candidate = legacyPath is not null && File.Exists(legacyPath) ? ReadId(legacyPath) : Guid.NewGuid().ToString("D");
+                File.WriteAllText(temporary, candidate);
                 try
                 {
                     File.Move(temporary, path);
@@ -39,6 +44,11 @@ internal static class DeviceIdentity
             }
         }
 
+        return ReadId(path);
+    }
+
+    private static string ReadId(string path)
+    {
         string stored = File.ReadAllText(path).Trim();
         if (!Guid.TryParseExact(stored, "D", out Guid id) || id == Guid.Empty)
             throw new IOException("Ongeldige opgeslagen apparaat-ID.");

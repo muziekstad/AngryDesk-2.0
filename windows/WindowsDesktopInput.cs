@@ -3,20 +3,22 @@ using System.Runtime.InteropServices;
 namespace AngryDesk;
 
 // Used only while the host's interactive control grant is active.
-internal sealed class WindowsDesktopInput(Func<Rectangle> selectedDisplay) : IDisposable
+internal sealed class WindowsDesktopInput(Func<Rectangle> selectedDisplay, Action<bool>? blockedChanged = null) : IDisposable
 {
+    private bool blocked;
     private readonly HashSet<short> keys = [];
     private readonly HashSet<short> buttons = [];
 
     internal void Apply(DesktopInput input)
     {
         if (input.Action == InputAction.ReleaseAll) { ReleaseHeld(); return; }
+        if (blocked && !ReleaseHeld()) return;
 
         if (input.Action is InputAction.KeyDown or InputAction.KeyUp)
         {
             bool up = input.Action == InputAction.KeyUp;
             if (up && !keys.Contains(input.Value)) return;
-            Send(Key(input.Value, up));
+            if (!Send(Key(input.Value, up))) return;
             if (up) keys.Remove(input.Value); else keys.Add(input.Value);
             return;
         }
@@ -35,18 +37,19 @@ internal sealed class WindowsDesktopInput(Func<Rectangle> selectedDisplay) : IDi
             if (input.Action == InputAction.Release && !buttons.Contains(input.Value)) return;
             flags |= ButtonFlag(input.Value, input.Action == InputAction.Release);
         }
-        Send(Mouse(flags, dx, dy, input.Action == InputAction.Wheel ? input.Value : 0));
+        if (!Send(Mouse(flags, dx, dy, input.Action == InputAction.Wheel ? input.Value : 0))) return;
         if (input.Action == InputAction.Press) buttons.Add(input.Value);
         if (input.Action == InputAction.Release) buttons.Remove(input.Value);
     }
 
-    private void ReleaseHeld()
+    private bool ReleaseHeld()
     {
-        // Release only input held by this session, even if a later release is blocked by Windows.
-        foreach (short key in keys) TrySend(Key(key, true));
-        foreach (short button in buttons) TrySend(Mouse(ButtonFlag(button, true)));
-        keys.Clear();
-        buttons.Clear();
+        // Retain blocked releases and retry on the next input on this desktop.
+        keys.RemoveWhere(key => TrySend(Key(key, true)));
+        buttons.RemoveWhere(button => TrySend(Mouse(ButtonFlag(button, true))));
+        bool released = keys.Count == 0 && buttons.Count == 0;
+        if (!released) SetBlocked(true);
+        return released;
     }
 
     public void Dispose() => ReleaseHeld();
@@ -71,10 +74,18 @@ internal sealed class WindowsDesktopInput(Func<Rectangle> selectedDisplay) : IDi
     }
 
     private static bool TrySend(NativeInput input) => SendInput(1, ref input, Marshal.SizeOf<NativeInput>()) == 1;
-    private static void Send(NativeInput input)
+    private bool Send(NativeInput input)
     {
-        if (!TrySend(input))
-            throw new IOException("Windows heeft de bediening op dit bureaublad geblokkeerd.");
+        bool sent = TrySend(input);
+        SetBlocked(!sent);
+        return sent;
+    }
+
+    private void SetBlocked(bool value)
+    {
+        if (value == blocked) return;
+        blocked = value;
+        blockedChanged?.Invoke(value);
     }
 
     [StructLayout(LayoutKind.Sequential)]
