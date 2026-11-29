@@ -23,5 +23,7 @@ CloseApplications=yes
 [Files]
 Source: "..\preview\AngryDesk.exe"; DestDir: "{app}"; Flags: ignoreversion
 
+Source: "BouncyCastle.LICENSE.txt"; DestDir: "{app}"
+
 [Icons]
 Name: "{group}\AngryDesk"; Filename: "{app}\AngryDesk.exe"

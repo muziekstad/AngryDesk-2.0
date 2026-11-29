@@ -51,7 +51,7 @@ jobs:
           Get-Item -LiteralPath $compiler | Select-Object -ExpandProperty VersionInfo
           & $compiler '/DRole=${{ matrix.label }}' windows/AngryDesk.iss
           if ($LASTEXITCODE -ne 0 -or !(Test-Path preview/AngryDesk-${{ matrix.label }}-Setup-x64.exe)) { throw 'Installer build failed.' }
-          Compress-Archive -LiteralPath preview/AngryDesk.exe -DestinationPath preview/AngryDesk-x64.zip
+          Compress-Archive -LiteralPath @('preview/AngryDesk.exe', 'windows/BouncyCastle.LICENSE.txt') -DestinationPath preview/AngryDesk-x64.zip
           $zipCheck = Join-Path $env:RUNNER_TEMP 'angrydesk-zip-check'
           Expand-Archive -LiteralPath preview/AngryDesk-x64.zip -DestinationPath $zipCheck
           if ((Get-FileHash preview/AngryDesk.exe).Hash -ne (Get-FileHash (Join-Path $zipCheck 'AngryDesk.exe')).Hash) {
