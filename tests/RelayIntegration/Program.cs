@@ -6,6 +6,12 @@ using System.Security.Cryptography.X509Certificates;
 using AngryDesk;
 using Org.BouncyCastle.Crypto;
 
+if (args is ["--caption-target"])
+{
+    CaptionTarget.Run();
+    return;
+}
+
 // Run under separate standard Windows accounts in the isolated CI job.
 if (args is ["--machine-id", string machineDir, string output])
 {

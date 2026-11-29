@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using System.Drawing;
+using System.Diagnostics;
 using AngryDesk;
 
 internal static class PasswordWindowTest
@@ -136,26 +137,8 @@ internal static class PasswordWindowTest
                             PostMessage(view.Handle, 0x0100, (int)Keys.A, 1);
                             PostMessage(view.Handle, 0x0101, (int)Keys.A, unchecked((int)0xc0000001));
                             await WaitFor(() => field.Text.Equals("a", StringComparison.OrdinalIgnoreCase) ? field : null);
-                            target.WindowState = FormWindowState.Maximized;
-                            await Task.Yield();
-                            var area = Screen.FromControl(target).WorkingArea;
-                            int captionY = (area.Top + target.PointToScreen(Point.Empty).Y) / 2;
-                            var minimum = new List<int>();
-                            for (int x = area.Right - 2; x > Math.Max(area.Left, area.Right - 300); x -= 2)
-                            {
-                                nint packed = (captionY << 16) | (x & 0xffff);
-                                if (SendMessage(target.Handle, 0x0084, 0, packed) == 8) minimum.Add(x); // WM_NCHITTEST, HTMINBUTTON
-                            }
-                            if (minimum.Count == 0) throw new Exception("The native minimize button was not located.");
-                            var minus = new Point(minimum[minimum.Count / 2], captionY);
-                            var sharingBar = Open("AngryDesk – Pc wordt bediend")!;
-                            if (sharingBar.Bounds.Contains(minus)) throw new Exception("The stop indicator covers the remote minimize button.");
-                            ClickRemote(minus);
-                            await WaitFor(() => target.WindowState == FormWindowState.Minimized ? target : null);
-                            var afterRemoteMinimize = view.Image;
-                            await WaitFor(() => sharingBar.Visible && view.Image is not null &&
-                                !ReferenceEquals(afterRemoteMinimize, view.Image) ? view : null);
                         }
+                        await MinimizeRemoteApplicationAsync(view, Open("AngryDesk – Pc wordt bediend")!);
                         Button(Open("AngryDesk – Pc wordt bediend")!, "Sessie stoppen en pauzeren").PerformClick();
                         await WaitFor(() => host.Visible && view.Image is null ? host : null);
                         if (session.FormBorderStyle == FormBorderStyle.None || !Descendants(session).OfType<TextBox>().Any(t => t.Visible))
@@ -176,6 +159,59 @@ internal static class PasswordWindowTest
         thread.Start();
         return result.Task.WaitAsync(TimeSpan.FromSeconds(75));
     }
+
+    private static async Task MinimizeRemoteApplicationAsync(RemoteScreenView view, Form sharingBar)
+    {
+        // Use a separate application and message pump, as with the user's browser. Tracking a
+        // non-client caption click enters a native modal loop until Windows receives button-up.
+        var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true };
+        start.ArgumentList.Add(typeof(PasswordWindowTest).Assembly.Location);
+        start.ArgumentList.Add("--caption-target");
+        using var target = Process.Start(start) ?? throw new Exception("Could not launch the isolated caption target.");
+        try
+        {
+            await WaitFor(() => { target.Refresh(); return target.MainWindowHandle != 0 ? target : null; });
+            nint hwnd = target.MainWindowHandle;
+            var desktop = Screen.PrimaryScreen!.Bounds;
+            var area = Screen.PrimaryScreen.WorkingArea;
+            int captionY = area.Top + SystemInformation.CaptionHeight / 2;
+            var hits = new List<int>();
+            for (int x = area.Right - 2; x > Math.Max(area.Left, area.Right - 300); x -= 2)
+            {
+                nint packed = (captionY << 16) | (x & 0xffff);
+                if (SendMessage(hwnd, 0x0084, 0, packed) == 8) hits.Add(x); // WM_NCHITTEST, HTMINBUTTON
+            }
+            if (hits.Count == 0) throw new Exception("The native minimize button was not found.");
+            var minus = new Point(hits[hits.Count / 2], captionY);
+            if (sharingBar.Bounds.Contains(minus) || WindowFromPoint(minus) != hwnd)
+                throw new Exception("Another window covers the target's minimize button.");
+
+            var image = view.Image!;
+            float zoom = Math.Min((float)view.Width / image.Width, (float)view.Height / image.Height);
+            int w = (int)(image.Width * zoom), h = (int)(image.Height * zoom);
+            int vx = (view.Width - w) / 2 + (int)Math.Round((minus.X - desktop.Left) * (w - 1d) / (desktop.Width - 1));
+            int vy = (view.Height - h) / 2 + (int)Math.Round((minus.Y - desktop.Top) * (h - 1d) / (desktop.Height - 1));
+            nint point = (vy << 16) | (vx & 0xffff);
+            PostMessage(view.Handle, 0x0200, 0, point);
+            await WaitFor(() => Math.Abs(Cursor.Position.X - minus.X) <= 2 && Math.Abs(Cursor.Position.Y - minus.Y) <= 2 ? view : null);
+            PostMessage(view.Handle, 0x0201, 1, point);
+            PostMessage(view.Handle, 0x0202, 0, point);
+            await WaitFor(() => IsIconic(hwnd) ? target : null);
+            var afterMinimize = view.Image;
+            await WaitFor(() => sharingBar.Visible && view.Image is not null && !ReferenceEquals(afterMinimize, view.Image) ? view : null);
+        }
+        finally
+        {
+            if (!target.HasExited)
+            {
+                target.CloseMainWindow();
+                if (!target.WaitForExit(2000)) target.Kill(entireProcessTree: true);
+            }
+        }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(nint window);
 
     private static Form? Open(string title) => Application.OpenForms.Cast<Form>().FirstOrDefault(f => f.Text == title);
     private static Button Button(Control form, string text) => Descendants(form).OfType<Button>().Single(b => b.Text == text);
