@@ -16,8 +16,9 @@ internal sealed class ScreenSessionWindow : Form
     private readonly Action<Guid> recordConnection;
     private const string InternetPrefix = "AD2-";
     private readonly CheckBox internet = new() { Text = "Via internet", Checked = true, AutoSize = true };
+    private readonly CheckBox localViewer = new() { Text = "Lokaal verbinden", AutoSize = true, Visible = AppRole.CanView };
     private readonly TextBox endpoint = new() { Dock = DockStyle.Top, PlaceholderText = "Lokaal IPv4-adres:poort" };
-    private readonly TextBox invite = new() { Dock = DockStyle.Top, PlaceholderText = "Tijdelijke uitnodiging", MaxLength = 132 };
+    private readonly TextBox invite = new() { Dock = DockStyle.Top, PlaceholderText = "16-cijferige internetcode", AccessibleName = "Tijdelijke uitnodiging", MaxLength = 132 };
     private readonly PictureBox screen = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom };
     private readonly Label status = new() { Dock = DockStyle.Bottom, AutoSize = true };
     private readonly Button host = new() { Text = "Delen aanvragen", AutoSize = true };
@@ -49,9 +50,14 @@ internal sealed class ScreenSessionWindow : Form
         host.Visible = displays.Visible = quality.Visible = AppRole.CanHost;
         join.Visible = AppRole.CanView;
         internet.Visible = AppRole.CanHost;
-        endpoint.Visible = AppRole.CanView || !internet.Checked;
-        internet.CheckedChanged += (_, _) => endpoint.Visible = AppRole.CanView || !internet.Checked;
-        buttons.Controls.AddRange([host, join, stop, internet, displays, quality]);
+        endpoint.Visible = false;
+        internet.CheckedChanged += (_, _) => endpoint.Visible = (AppRole.CanHost && !internet.Checked) || localViewer.Checked;
+        localViewer.CheckedChanged += (_, _) =>
+        {
+            endpoint.Visible = localViewer.Checked || (AppRole.CanHost && !internet.Checked);
+            invite.PlaceholderText = localViewer.Checked ? "Lokale uitnodiging" : "16-cijferige internetcode";
+        };
+        buttons.Controls.AddRange([host, join, stop, internet, localViewer, displays, quality]);
         var copyInvite = new Button { Text = "Kopieer uitnodiging", AutoSize = true, Visible = AppRole.CanHost };
         copyInvite.Enabled = false;
         invite.TextChanged += (_, _) => copyInvite.Enabled = invite.TextLength > 0;
@@ -67,7 +73,14 @@ internal sealed class ScreenSessionWindow : Form
             }
         };
         buttons.Controls.Add(copyInvite);
-        Controls.AddRange([screen, status, buttons, invite, endpoint]);
+        var heading = new Label
+        {
+            Text = AppRole.CanView ? "Uitnodiging van de delende pc" : "Deel je scherm",
+            Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 8, 0, 5)
+        };
+        Controls.AddRange([screen, status, buttons, endpoint, invite, heading]);
+        if (AppRole.CanView)
+            Shown += (_, _) => invite.Focus();
         host.Click += async (_, _) => await RunAsync(ShareAsync);
         join.Click += async (_, _) => await RunAsync(ViewAsync);
         stop.Click += (_, _) => session?.Cancel();
@@ -87,6 +100,7 @@ internal sealed class ScreenSessionWindow : Form
         host.Enabled = join.Enabled = displays.Enabled = quality.Enabled = false;
         stop.Enabled = true;
         internet.Enabled = false;
+        localViewer.Enabled = false;
         try
         {
             await operation(cancellation.Token);
@@ -109,6 +123,7 @@ internal sealed class ScreenSessionWindow : Form
             host.Enabled = join.Enabled = displays.Enabled = quality.Enabled = true;
             stop.Enabled = false;
             internet.Enabled = true;
+            localViewer.Enabled = true;
             var previous = screen.Image;
             screen.Image = null;
             previous?.Dispose();
@@ -183,7 +198,12 @@ internal sealed class ScreenSessionWindow : Form
         if (legacyInternet)
             code = code[InternetPrefix.Length..];
         if (!shortInvite && (code.Length != 128 || !code.All(Uri.IsHexDigit)))
-            throw new ArgumentException("Vul de volledige uitnodiging van de host in.");
+            throw new ArgumentException("Vul de 16-cijferige internetcode of de volledige lokale uitnodiging in.");
+        if (!shortInvite && !legacyInternet && !localViewer.Checked)
+        {
+            localViewer.Checked = true;
+            throw new ArgumentException("Vul ook het lokale IPv4-adres met poort in.");
+        }
 
         using var connectDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         connectDeadline.CancelAfter(TimeSpan.FromSeconds(25));
