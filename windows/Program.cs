@@ -170,7 +170,7 @@ internal sealed class MainWindow : Form
         copy.Enabled = deviceNumber is not null;
         session.Controls.Add(copy);
         session.Controls.Add(Caption("Schermsessie", 16));
-        session.Controls.Add(Caption("Schermdeling via internet of lokaal netwerk. De host geeft toestemming."));
+        session.Controls.Add(Caption("Schermdeling via internet. De host geeft toestemming."));
         session.Controls.Add(ActionButton("Schermsessie openen", () =>
         {
             using var window = new ScreenSessionWindow(deviceId, remoteId => book.RecordConnection(remoteId, DateTimeOffset.UtcNow));
@@ -305,7 +305,7 @@ internal sealed class MainWindow : Form
         details.Controls.Add(Caption("Toegang", 16));
         details.Controls.Add(Caption("De host moet iedere schermsessie goedkeuren."));
         details.Controls.Add(Caption("Verbinding", 16));
-        details.Controls.Add(Caption("Lokale schermdeling via TLS 1.3."));
+        details.Controls.Add(Caption("Versleutelde schermdeling via de AngryDesk-internetrelay."));
         settings.Controls.Add(details);
         settings.ShowDialog(this);
     }

@@ -7,9 +7,6 @@ internal static class InternetRelay
 {
     private static readonly Uri Endpoint = new("wss://angrydesk-internet-relay-production.up.railway.app/tunnel");
 
-    internal static Task<Stream> JoinAsync(byte[] token, CancellationToken cancellationToken) =>
-        PairAsync(4, token, null, cancellationToken);
-
     internal static Task<Stream> OfferByCodeAsync(string code, Action ready, CancellationToken cancellationToken) =>
         PairAsync(3, Invitation.Locator(code), ready, cancellationToken);
 

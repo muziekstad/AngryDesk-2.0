@@ -1,7 +1,5 @@
 using System.Buffers.Binary;
 using System.Drawing.Imaging;
-using System.Net;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -14,11 +12,7 @@ internal sealed class ScreenSessionWindow : Form
     private const byte SessionAcceptedWithIdentity = 2;
     private readonly Guid? localId;
     private readonly Action<Guid> recordConnection;
-    private const string InternetPrefix = "AD2-";
-    private readonly CheckBox internet = new() { Text = "Via internet", Checked = true, AutoSize = true };
-    private readonly CheckBox localViewer = new() { Text = "Lokaal verbinden", AutoSize = true, Visible = AppRole.CanView };
-    private readonly TextBox endpoint = new() { Dock = DockStyle.Top, PlaceholderText = "Lokaal IPv4-adres:poort" };
-    private readonly TextBox invite = new() { Dock = DockStyle.Top, PlaceholderText = "16-cijferige internetcode", AccessibleName = "Tijdelijke uitnodiging", MaxLength = 132 };
+    private readonly TextBox invite = new() { Dock = DockStyle.Top, PlaceholderText = "16-cijferige internetcode", AccessibleName = "Tijdelijke uitnodiging", MaxLength = 19 };
     private readonly PictureBox screen = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom };
     private readonly Label status = new() { Dock = DockStyle.Bottom, AutoSize = true };
     private readonly Button host = new() { Text = "Delen aanvragen", AutoSize = true };
@@ -49,15 +43,7 @@ internal sealed class ScreenSessionWindow : Form
         quality.SelectedIndex = 1;
         host.Visible = displays.Visible = quality.Visible = AppRole.CanHost;
         join.Visible = AppRole.CanView;
-        internet.Visible = AppRole.CanHost;
-        endpoint.Visible = false;
-        internet.CheckedChanged += (_, _) => endpoint.Visible = (AppRole.CanHost && !internet.Checked) || localViewer.Checked;
-        localViewer.CheckedChanged += (_, _) =>
-        {
-            endpoint.Visible = localViewer.Checked || (AppRole.CanHost && !internet.Checked);
-            invite.PlaceholderText = localViewer.Checked ? "Lokale uitnodiging" : "16-cijferige internetcode";
-        };
-        buttons.Controls.AddRange([host, join, stop, internet, localViewer, displays, quality]);
+        buttons.Controls.AddRange([host, join, stop, displays, quality]);
         var copyInvite = new Button { Text = "Kopieer uitnodiging", AutoSize = true, Visible = AppRole.CanHost };
         copyInvite.Enabled = false;
         invite.TextChanged += (_, _) => copyInvite.Enabled = invite.TextLength > 0;
@@ -78,7 +64,7 @@ internal sealed class ScreenSessionWindow : Form
             Text = AppRole.CanView ? "Uitnodiging van de delende pc" : "Deel je scherm",
             Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 8, 0, 5)
         };
-        Controls.AddRange([screen, status, buttons, endpoint, invite, heading]);
+        Controls.AddRange([screen, status, buttons, invite, heading]);
         if (AppRole.CanView)
             Shown += (_, _) => invite.Focus();
         host.Click += async (_, _) => await RunAsync(ShareAsync);
@@ -99,8 +85,6 @@ internal sealed class ScreenSessionWindow : Form
         session = cancellation;
         host.Enabled = join.Enabled = displays.Enabled = quality.Enabled = false;
         stop.Enabled = true;
-        internet.Enabled = false;
-        localViewer.Enabled = false;
         try
         {
             await operation(cancellation.Token);
@@ -110,7 +94,7 @@ internal sealed class ScreenSessionWindow : Form
         {
             status.Text = "Sessie gestopt of uitnodiging verlopen.";
         }
-        catch (Exception error) when (error is IOException or SocketException or CryptographicException
+        catch (Exception error) when (error is IOException or CryptographicException
             or System.Security.Authentication.AuthenticationException or Org.BouncyCastle.Crypto.CryptoException
             or System.Net.WebSockets.WebSocketException or ArgumentException
             or InvalidOperationException or System.ComponentModel.Win32Exception)
@@ -122,8 +106,6 @@ internal sealed class ScreenSessionWindow : Form
             session = null;
             host.Enabled = join.Enabled = displays.Enabled = quality.Enabled = true;
             stop.Enabled = false;
-            internet.Enabled = true;
-            localViewer.Enabled = true;
             var previous = screen.Image;
             screen.Image = null;
             previous?.Dispose();
@@ -150,23 +132,21 @@ internal sealed class ScreenSessionWindow : Form
         byte[] pfx = generated.Export(X509ContentType.Pfx);
         using var certificate = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.UserKeySet);
         CryptographicOperations.ZeroMemory(pfx);
-        bool overInternet = internet.Checked;
-        string? shortCode = overInternet ? Invitation.CreateCode() : null;
-        byte[] token = shortCode is null ? RandomNumberGenerator.GetBytes(TokenBytes) : Invitation.SessionToken(shortCode);
+        string shortCode = Invitation.CreateCode();
+        byte[] token = Invitation.SessionToken(shortCode);
         byte[] pin = SessionTransport.Fingerprint(certificate);
 
-        await using Stream connection = await AcceptConnectionAsync(shortCode, pin, token, cancellationToken);
+        await using Stream connection = await AcceptConnectionAsync(shortCode, cancellationToken);
         using var handshakeDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         handshakeDeadline.CancelAfter(TimeSpan.FromSeconds(25));
-        if (shortCode is not null)
-            await Invitation.AuthenticateAsync(connection, shortCode, pin, handshakeDeadline.Token);
+        await Invitation.AuthenticateAsync(connection, shortCode, pin, handshakeDeadline.Token);
         await using var stream = await SessionTransport.OpenHostAsync(connection, certificate, handshakeDeadline.Token);
         byte[] proof = new byte[TokenBytes];
         await stream.ReadExactlyAsync(proof, handshakeDeadline.Token);
         if (!CryptographicOperations.FixedTimeEquals(proof, token))
             throw new IOException("De uitnodiging klopt niet.");
 
-        if (MessageBox.Show(this, overInternet ? "Scherm delen met de ontvanger van je internetuitnodiging?" : "Scherm delen met de computer die deze uitnodiging gebruikt?",
+        if (MessageBox.Show(this, "Scherm delen met de ontvanger van je internetuitnodiging?",
             "AngryDesk – Toestemming", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
             MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             return;
@@ -191,31 +171,16 @@ internal sealed class ScreenSessionWindow : Form
 
     private async Task ViewAsync(CancellationToken cancellationToken)
     {
-        string code = invite.Text.Trim();
-        string numeric = code.Replace(" ", "").Replace("-", "");
-        bool shortInvite = Invitation.IsCode(numeric);
-        bool legacyInternet = code.StartsWith(InternetPrefix, StringComparison.OrdinalIgnoreCase);
-        if (legacyInternet)
-            code = code[InternetPrefix.Length..];
-        if (!shortInvite && (code.Length != 128 || !code.All(Uri.IsHexDigit)))
-            throw new ArgumentException("Vul de 16-cijferige internetcode of de volledige lokale uitnodiging in.");
-        if (!shortInvite && !legacyInternet && !localViewer.Checked)
-        {
-            localViewer.Checked = true;
-            throw new ArgumentException("Vul ook het lokale IPv4-adres met poort in.");
-        }
+        string code = invite.Text.Trim().Replace(" ", "").Replace("-", "");
+        if (!Invitation.IsCode(code))
+            throw new ArgumentException("Vul de 16-cijferige internetcode in.");
 
         using var connectDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         connectDeadline.CancelAfter(TimeSpan.FromSeconds(25));
-        byte[] token = shortInvite ? Invitation.SessionToken(numeric) : Convert.FromHexString(code[64..]);
-        await using Stream connection = shortInvite
-            ? await InternetRelay.JoinByCodeAsync(numeric, connectDeadline.Token)
-            : legacyInternet ? await InternetRelay.JoinAsync(token, connectDeadline.Token)
-            : await ConnectLocalAsync(connectDeadline.Token);
-        byte[] pin = shortInvite ? await Invitation.AuthenticateAsync(connection, numeric, null, connectDeadline.Token)
-            : Convert.FromHexString(code[..64]);
+        await using Stream connection = await InternetRelay.JoinByCodeAsync(code, connectDeadline.Token);
+        byte[] pin = await Invitation.AuthenticateAsync(connection, code, null, connectDeadline.Token);
         await using var stream = await SessionTransport.OpenClientAsync(connection, pin, connectDeadline.Token);
-        await stream.WriteAsync(token, connectDeadline.Token);
+        await stream.WriteAsync(Invitation.SessionToken(code), connectDeadline.Token);
         status.Text = "Wachten op toestemming van de host.";
         byte[] accepted = new byte[1];
         await stream.ReadExactlyAsync(accepted, cancellationToken);
@@ -267,48 +232,16 @@ internal sealed class ScreenSessionWindow : Form
         }
     }
 
-    private async Task<Stream> AcceptConnectionAsync(string? shortCode, byte[] pin, byte[] token,
-        CancellationToken cancellationToken)
+    private async Task<Stream> AcceptConnectionAsync(string code, CancellationToken cancellationToken)
     {
-        string code = Convert.ToHexString(pin) + Convert.ToHexString(token);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromMinutes(2));
-        if (shortCode is not null)
+        status.Text = "Verbinding met de AngryDesk-relay wordt opgezet.";
+        return await InternetRelay.OfferByCodeAsync(code, () =>
         {
-            status.Text = "Verbinding met de AngryDesk-relay wordt opgezet.";
-            return await InternetRelay.OfferByCodeAsync(shortCode, () =>
-            {
-                invite.Text = shortCode[..4] + " " + shortCode[4..8] + " " + shortCode[8..12] + " " + shortCode[12..];
-                status.Text = "Deel de internetuitnodiging via een vertrouwd kanaal.";
-            }, deadline.Token);
-        }
-
-        using var listener = new TcpListener(IPAddress.Any, 0);
-        listener.Start(1);
-        endpoint.Text = $"Lokaal IPv4-adres van deze pc:{((IPEndPoint)listener.LocalEndpoint).Port}";
-        invite.Text = code;
-        status.Text = "Deel het lokale IPv4-adres, de poort en de uitnodiging via een vertrouwd kanaal.";
-        TcpClient client = await listener.AcceptTcpClientAsync(deadline.Token);
-        return client.GetStream();
-    }
-
-    private async Task<Stream> ConnectLocalAsync(CancellationToken cancellationToken)
-    {
-        if (!IPEndPoint.TryParse(endpoint.Text.Trim(), out var target) ||
-            target.AddressFamily != AddressFamily.InterNetwork || target.Port == 0)
-            throw new ArgumentException("Vul een lokaal IPv4-adres met poort in voor deze uitnodiging.");
-
-        var client = new TcpClient(AddressFamily.InterNetwork);
-        try
-        {
-            await client.ConnectAsync(target.Address, target.Port, cancellationToken);
-            return client.GetStream();
-        }
-        catch
-        {
-            client.Dispose();
-            throw;
-        }
+            invite.Text = code[..4] + " " + code[4..8] + " " + code[8..12] + " " + code[12..];
+            status.Text = "Deel de internetuitnodiging via een vertrouwd kanaal.";
+        }, deadline.Token);
     }
 
     private static byte[] CaptureScreen(Rectangle source, int width, long quality)
