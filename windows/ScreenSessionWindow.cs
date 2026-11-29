@@ -7,6 +7,8 @@ namespace AngryDesk;
 internal sealed class ScreenSessionWindow : Form
 {
     private readonly Guid? localId;
+    private readonly InternetRelay relay;
+    private readonly PasswordKey? password;
     private readonly Action<Guid> recordConnection;
     private readonly TextBox invite = new() { Dock = DockStyle.Top, PlaceholderText = "8-cijferige internetcode", AccessibleName = "Tijdelijke uitnodiging", MaxLength = 9 };
     private readonly RemoteScreenView screen = new();
@@ -28,10 +30,12 @@ internal sealed class ScreenSessionWindow : Form
     };
     private CancellationTokenSource? session;
 
-    public ScreenSessionWindow(string? deviceId, Action<Guid> recordConnection, string? initialCode = null)
+    public ScreenSessionWindow(string? deviceId, Action<Guid> recordConnection, string? initialCode = null, PasswordKey? password = null, InternetRelay? relay = null)
     {
+        this.relay = relay ?? InternetRelay.Default;
         localId = Guid.TryParse(deviceId, out Guid parsed) && parsed != Guid.Empty ? parsed : null;
         this.recordConnection = recordConnection;
+        this.password = password;
         Text = "AngryDesk – Schermsessie";
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = AppRole.CanView ? new Size(840, 580) : new Size(760, 140);
@@ -66,15 +70,17 @@ internal sealed class ScreenSessionWindow : Form
         buttons.Controls.Add(copyInvite);
         var heading = new Label
         {
-            Text = AppRole.CanView ? "Uitnodiging van de delende pc" : "Deel je scherm",
+            Text = password is not null ? "Pc-nummer" : AppRole.CanView ? "Uitnodiging van de delende pc" : "Deel je scherm",
             Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 8, 0, 5)
         };
         sessionPanel.Controls.AddRange([screen, sessionNotice, status, buttons, invite, heading]);
         Controls.AddRange([sessionPanel, stopSharing]);
         stopSharing.Click += (_, _) => session?.Cancel();
-        if (initialCode is not null)
+        if (initialCode is not null || password is not null)
         {
-            invite.Text = initialCode;
+            invite.MaxLength = password is null ? 9 : 16;
+            invite.Text = password?.Number ?? initialCode;
+            invite.ReadOnly = password is not null;
             Shown += async (_, _) => await RunAsync(ViewAsync);
         }
         else if (AppRole.CanHost)
@@ -125,6 +131,7 @@ internal sealed class ScreenSessionWindow : Form
             RestoreSessionWindow();
             host.Enabled = join.Enabled = displays.Enabled = quality.Enabled = true;
             stop.Enabled = false;
+            if (password is not null) { join.Enabled = false; invite.Text = password.Number; }
             if (AppRole.CanView)
             {
                 screen.Visible = false;
@@ -135,7 +142,7 @@ internal sealed class ScreenSessionWindow : Form
             var previous = screen.Image;
             screen.Image = null;
             previous?.Dispose();
-            invite.Clear();
+            if (password is null) invite.Clear();
         }
     }
 
@@ -156,7 +163,7 @@ internal sealed class ScreenSessionWindow : Form
         using var desktopInput = new WindowsDesktopInput(DisplayBounds);
         string code = Invitation.CreateCode();
         status.Text = "Verbinding met de AngryDesk-relay wordt opgezet.";
-        await ScreenSession.ShareAsync(InternetRelay.Default, code, identity, () =>
+        await ScreenSession.ShareAsync(relay, code, identity, () =>
         {
             invite.Text = code[..4] + " " + code[4..];
             status.Text = "Deel de internetuitnodiging via een vertrouwd kanaal.";
@@ -243,8 +250,8 @@ internal sealed class ScreenSessionWindow : Form
         status.Text = "Verbinden met de delende pc…";
         try
         {
-            await ScreenSession.ViewAsync(InternetRelay.Default, code,
-                () => status.Text = "Wachten op toestemming van de delende pc…",
+            await ScreenSession.ViewAsync(relay, code,
+                () => status.Text = password is null ? "Wachten op toestemming van de delende pc…" : "Wachtwoord geverifieerd. Verbinding opzetten…",
                 (id, control) =>
                 {
                     remoteId = id;
@@ -252,7 +259,11 @@ internal sealed class ScreenSessionWindow : Form
                     accepted = true;
                     invite.Clear();
                     status.Text = "Toestemming ontvangen. Wachten op het eerste beeld…";
-                }, ReceiveFrame, cancellationToken, inputs.Reader);
+                }, ReceiveFrame, cancellationToken, inputs.Reader, password);
+        }
+        catch (Org.BouncyCastle.Crypto.CryptoException error) when (password is not null)
+        {
+            throw new IOException("Aanmelding mislukt. Controleer het pc-nummer en wachtwoord.", error);
         }
         catch (Exception error) when (error is EndOfStreamException or System.Net.WebSockets.WebSocketException ||
             error is IOException { InnerException: System.Net.WebSockets.WebSocketException })
@@ -260,14 +271,18 @@ internal sealed class ScreenSessionWindow : Form
             cancellationToken.ThrowIfCancellationRequested();
             string reason = (accepted, firstFrame, error) switch
             {
+                (false, _, _) when password is not null => "Aanmelding mislukt. Controleer het wachtwoord en of Cliënt beschikbaar is.",
                 (false, _, _) => "De verbinding is gesloten voordat de schermdeling begon.",
                 (true, true, _) => "De verbinding is gesloten voordat het eerste beeld compleet was.",
                 (_, _, EndOfStreamException { InnerException: EndOfStreamException }) =>
                     "De verbinding viel weg tijdens het ontvangen van een schermbeeld.",
                 _ => "De schermdeling is beëindigd of de verbinding is weggevallen."
             };
-            throw new IOException(reason + Environment.NewLine +
-                "Klik op de delende pc op ‘Nieuwe code’. Vul die code hier in en kies ‘Verbinden’.", error);
+            if (password is not null && !accepted)
+                throw new IOException("Deze pc is niet beschikbaar of de wachtwoordaanmelding is niet gelukt. Controleer of Cliënt open en beschikbaar is.", error);
+            throw new IOException(reason + Environment.NewLine + (password is null
+                ? "Klik op de delende pc op ‘Nieuwe code’. Vul die code hier in en kies ‘Verbinden’."
+                : "Sluit dit venster en klik op de pc in je adresboek om opnieuw te verbinden."), error);
         }
 
         finally

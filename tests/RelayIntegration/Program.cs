@@ -34,10 +34,75 @@ http.SslOptions.CertificateChainPolicy.CustomTrustStore.Add(certificate);
 using var trustedInvoker = new HttpMessageInvoker(http);
 var relay = InternetRelay.ForLoopback(endpoint, trustedInvoker);
 await DesktopRoundTrip.RunAsync(relay);
+await DesktopRoundTrip.RunAsync(relay, withPassword: true);
+await PasswordWindowTest.RunAsync(relay);
+await TestPasswordAsync(relay);
 await TestFrameBoundariesAsync();
 await TestWrongCodeAsync(relay);
 await TestConsentAsync(relay, marker, allow: false);
 await TestConsentAsync(relay, marker, allow: true);
+
+static async Task TestPasswordAsync(InternetRelay relay)
+{
+    Guid identity = Guid.NewGuid();
+    string number = DeviceIdentity.DisplayNumber(identity);
+    string first = Guid.NewGuid().ToString("N"), rotated = Guid.NewGuid().ToString("N");
+    string dir = Directory.CreateTempSubdirectory().FullName;
+    try
+    {
+        var store = new PasswordStore(dir, number);
+        var old = PasswordKey.Derive(number, first);
+        Require(store.Load() is null, "Password access was on by default.");
+        store.Save(new PasswordProfile(old, SessionAccess.Control));
+        var current = PasswordKey.Derive(number, rotated);
+        store.Save(new PasswordProfile(current, SessionAccess.View));
+        var profile = new PasswordStore(dir, number).Load()!;
+        Require(profile.Access == SessionAccess.View && profile.Key.SessionProof().SequenceEqual(current.SessionProof()),
+            "Windows did not restore the rotated credential and view-only permission.");
+        byte[] bytes = File.ReadAllBytes(Path.Combine(dir, "password-access.dat"));
+        Require(bytes.AsSpan().IndexOf(System.Text.Encoding.UTF8.GetBytes(rotated)) < 0 &&
+            bytes.AsSpan().IndexOf(Convert.FromHexString(new string(current.PakeSecret()))) < 0, "Unprotected credential on disk.");
+        var wrongContact = PasswordKey.Derive(number, rotated, Guid.NewGuid());
+        try { wrongContact.VerifyPeer(identity); throw Unexpected(); } catch (IOException) { }
+        var book = new AddressBook(Path.Combine(dir, "contacts.json"));
+        book.Save(number, "Studio");
+        book.ToggleFavorite(number);
+        book.RecordConnection(identity, DateTimeOffset.UtcNow);
+        var saved = book.Read().Single();
+        Require(saved.Id == identity.ToString("D") && saved.DisplayId == number && saved.Favorite && saved.Name == "Studio",
+            "The numeric contact was not merged with its verified identity.");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var ready = Signal();
+        Task host = ScreenSession.ShareAsync(relay, number, identity, ready.SetResult,
+            _ => throw Unexpected(), () => throw Unexpected(), deadline.Token, password: profile.Key);
+        await ReadyOrFailureAsync(ready.Task, host, deadline.Token);
+        Task viewer = ScreenSession.ViewAsync(relay, number, () => throw Unexpected(), (_, _) => throw Unexpected(),
+            _ => throw Unexpected(), deadline.Token, password: old);
+        var errors = await Task.WhenAll(AuthFailureAsync(host), AuthFailureAsync(viewer)).WaitAsync(deadline.Token);
+        Require(errors.Any(e => e is CryptoException), "Old password did not fail peer authentication.");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        ready = Signal();
+        var seen = Signal();
+        var input = System.Threading.Channels.Channel.CreateBounded<DesktopInput>(1);
+        input.Writer.TryWrite(new DesktopInput(InputAction.KeyDown, Value: 65));
+        host = ScreenSession.ShareAsync(relay, number, identity, ready.SetResult,
+            _ => Task.FromResult(profile.Access), () => [42], stop.Token, _ => throw Unexpected(), profile.Key);
+        await ReadyOrFailureAsync(ready.Task, host, deadline.Token);
+        var viewerKey = PasswordKey.Derive(number, rotated, Guid.Parse(saved.Id));
+        viewer = ScreenSession.ViewAsync(relay, number, () => { }, (id, control) =>
+            Require(id == identity && !control, "Wrong saved identity or view-only grant."),
+            frame => { Require(frame.SequenceEqual(new byte[] { 42 }), "Wrong frame."); seen.TrySetResult(); },
+            deadline.Token, input.Reader, viewerKey);
+        await ReadyOrFailureAsync(seen.Task, viewer, deadline.Token);
+        stop.Cancel();
+        try { await host; throw Unexpected(); } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        await AuthFailureAsync(viewer).WaitAsync(TimeSpan.FromSeconds(8));
+        store.Remove();
+        Require(new PasswordStore(dir, number).Load() is null, "Disabled credential survived reopening.");
+        Console.WriteLine("PASS saved contact, DPAPI, password rotation and rejection, view-only frame, blocked input, stop and removal");
+    }
+    finally { Directory.Delete(dir, recursive: true); }
+}
 
 static async Task TestFrameBoundariesAsync()
 {

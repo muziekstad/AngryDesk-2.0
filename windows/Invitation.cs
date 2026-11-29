@@ -19,12 +19,21 @@ internal static class Invitation
     public static byte[] Locator(string code) => Encoding.ASCII.GetBytes("AngryDesk invitation v2:" + code[..LocatorLength]);
     public static byte[] SessionToken(string code) => SHA256.HashData(Encoding.ASCII.GetBytes(code));
 
-    internal static async Task<byte[]> AuthenticateAsync(Stream stream, string code, byte[]? hostPin, CancellationToken token)
+    internal static Task<byte[]> AuthenticateAsync(Stream stream, string code, byte[]? hostPin, CancellationToken token) =>
+        AuthenticateSecretAsync(stream, code[LocatorLength..].ToCharArray(), hostPin, token);
+
+    internal static async Task<byte[]> AuthenticateSecretAsync(Stream stream, char[] password, byte[]? hostPin, CancellationToken token)
+    {
+        try { return await ExchangeAsync(stream, password, hostPin, token); }
+        finally { Array.Clear(password); }
+    }
+
+    private static async Task<byte[]> ExchangeAsync(Stream stream, char[] password, byte[]? hostPin, CancellationToken token)
     {
         bool isHost = hostPin is not null;
         string local = isHost ? "host" : "viewer";
         string remote = isHost ? "viewer" : "host";
-        var participant = new JPakeParticipant(local, code[LocatorLength..].ToCharArray());
+        var participant = new JPakeParticipant(local, password);
 
         var one = participant.CreateRound1PayloadToSend();
         await SendAsync(stream, [one.Gx1, one.Gx2, .. one.KnowledgeProofForX1, .. one.KnowledgeProofForX2], token);

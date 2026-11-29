@@ -6,7 +6,7 @@ using AngryDesk;
 
 internal static class DesktopRoundTrip
 {
-    internal static Task RunAsync(InternetRelay relay)
+    internal static Task RunAsync(InternetRelay relay, bool withPassword = false)
     {
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
@@ -30,7 +30,7 @@ internal static class DesktopRoundTrip
                     try
                     {
                         form.Activate();
-                        await ExerciseAsync(relay, form, field, light);
+                        await ExerciseAsync(relay, form, field, light, withPassword);
                         if (clicks != 1 || !field.Text.Equals("a", StringComparison.OrdinalIgnoreCase))
                             throw new Exception($"The Windows text box did not receive exactly one click and key (clicks={clicks}).");
                         done.TrySetResult();
@@ -47,7 +47,7 @@ internal static class DesktopRoundTrip
         return done.Task.WaitAsync(TimeSpan.FromSeconds(50));
     }
 
-    private static async Task ExerciseAsync(InternetRelay relay, Form form, TextBox field, Panel light)
+    private static async Task ExerciseAsync(InternetRelay relay, Form form, TextBox field, Panel light, bool withPassword)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         using var hostStop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
@@ -61,10 +61,23 @@ internal static class DesktopRoundTrip
         _ = viewer.Handle;
         string code = Invitation.CreateCode();
         var identity = Guid.NewGuid();
+        string number = DeviceIdentity.DisplayNumber(identity);
+        string password = Guid.NewGuid().ToString("N");
+        using var receiverOwner = new Form();
+        var receiver = new PasswordReceiver(receiverOwner, identity, message =>
+        {
+            if (message.StartsWith("Beschikbaar via", StringComparison.Ordinal)) registered.TrySetResult();
+        }, relay);
         var previousPointer = Cursor.Position;
         int phase = 0, frames = 0;
         bool consent = false, granted = false;
-        Task host = ScreenSession.ShareAsync(relay, code, identity, registered.SetResult, supported =>
+        Task host;
+        if (withPassword)
+        {
+            await receiver.SetAsync(new PasswordProfile(PasswordKey.Derive(number, password), SessionAccess.Control));
+            host = Task.Delay(Timeout.Infinite, hostStop.Token);
+        }
+        else host = ScreenSession.ShareAsync(relay, code, identity, registered.SetResult, supported =>
         {
             if (!supported) throw new Exception("Windows TLS did not negotiate control mode.");
             consent = true;
@@ -107,13 +120,13 @@ internal static class DesktopRoundTrip
             }
             else if (phase == 2 && color.G > 190 && color.R < 60 && color.B < 60)
                 changed.TrySetResult();
-        }, viewStop.Token, inputs.Reader);
+        }, viewStop.Token, inputs.Reader, withPassword ? PasswordKey.Derive(number, password, identity) : null);
         try
         {
             Task first = await Task.WhenAny(changed.Task, host, view).WaitAsync(deadline.Token);
             await first;
             if (first != changed.Task) throw new Exception("Session closed before the viewer received the changed desktop.");
-            Console.WriteLine($"PASS real Windows desktop capture, viewer click, host text entry, changed JPEG rendered ({frames} frames)");
+            Console.WriteLine($"PASS {(withPassword ? "saved PC + password" : "one-time invitation")}, real Windows desktop capture, viewer click, host text entry, changed JPEG rendered ({frames} frames)");
         }
         catch (OperationCanceledException ex) when (deadline.IsCancellationRequested)
         {
@@ -122,6 +135,7 @@ internal static class DesktopRoundTrip
         finally
         {
             viewer.DisableInput();
+            if (withPassword) await receiver.SetAsync(null);
             hostStop.Cancel();
             viewStop.Cancel();
             try { await Task.WhenAll(host, view); }
