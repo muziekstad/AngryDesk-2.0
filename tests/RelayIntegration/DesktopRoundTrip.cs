@@ -54,6 +54,7 @@ internal static class DesktopRoundTrip
         using var viewStop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
         var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var restoredDesktop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var inputs = Channel.CreateBounded<DesktopInput>(32);
         var desktop = Screen.FromControl(form).Bounds;
         using var hardware = new WindowsDesktopInput(() => desktop);
@@ -130,12 +131,20 @@ internal static class DesktopRoundTrip
             }
             else if (phase == 2 && color.G > 190 && color.R < 60 && color.B < 60)
                 changed.TrySetResult();
+            else if (phase == 3 && color.G > 190 && color.R < 60 && color.B < 60)
+                restoredDesktop.TrySetResult();
         }, viewStop.Token, inputs.Reader, withPassword ? PasswordKey.Derive(number, password, identity) : null);
         try
         {
             Task first = await Task.WhenAny(changed.Task, host, view).WaitAsync(deadline.Token);
             await first;
             if (first != changed.Task) throw new Exception("Session closed before the viewer received the changed desktop.");
+            // An offscreen viewer keeps the helper and target from competing for native
+            // focus and mouse capture on this single Windows runner.
+            await CaptionTarget.MinimizeAsync(viewer, InViewer, desktop, deadline.Token);
+            phase = 3;
+            await restoredDesktop.Task.WaitAsync(deadline.Token);
+            Console.WriteLine("PASS remote native minimize and restored underlying desktop rendered over the same session");
             if (!withPassword)
             {
                 observingShortcut = true;

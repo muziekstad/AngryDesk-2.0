@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using System.Drawing;
-using System.Diagnostics;
 using AngryDesk;
 
 internal static class PasswordWindowTest
@@ -138,13 +137,15 @@ internal static class PasswordWindowTest
                             PostMessage(view.Handle, 0x0101, (int)Keys.A, unchecked((int)0xc0000001));
                             await WaitFor(() => field.Text.Equals("a", StringComparison.OrdinalIgnoreCase) ? field : null);
                         }
-                        await MinimizeRemoteApplicationAsync(view, Open("AngryDesk – Pc wordt bediend")!);
+                        var sharingBar = Open("AngryDesk – Pc wordt bediend")!;
+                        if (sharingBar.Top <= monitor.Top + SystemInformation.CaptionHeight)
+                            throw new Exception("The host stop window covers the title bar of a maximized application.");
                         Button(Open("AngryDesk – Pc wordt bediend")!, "Sessie stoppen en pauzeren").PerformClick();
                         await WaitFor(() => host.Visible && view.Image is null ? host : null);
                         if (session.FormBorderStyle == FormBorderStyle.None || !Descendants(session).OfType<TextBox>().Any(t => t.Visible))
                             throw new Exception("The session did not return to the regular window after stopping.");
                         session.Close();
-                        Console.WriteLine($"PASS Windows forms ({(request ? "fixed ID and local approval, no password" : migrate ? "existing password locally activated" : "new password without mode selector")}): full monitor, remote taskbar hit-test, F11, windowed layout, actual viewer click and typing, native remote minimize with continuing frames, local minimize and restore, host Stop");
+                        Console.WriteLine($"PASS Windows forms ({(request ? "fixed ID and local approval, no password" : migrate ? "existing password locally activated" : "new password without mode selector")}): full monitor, remote taskbar hit-test, F11, windowed layout, actual viewer click and typing, unobstructed host title bar, local minimize and restore, host Stop");
                         result.TrySetResult();
                     }
                     catch (Exception e) { result.TrySetException(e); }
@@ -159,82 +160,6 @@ internal static class PasswordWindowTest
         thread.Start();
         return result.Task.WaitAsync(TimeSpan.FromSeconds(75));
     }
-
-    private static async Task MinimizeRemoteApplicationAsync(RemoteScreenView view, Form sharingBar)
-    {
-        // Use a separate application and message pump, as with the user's browser. Tracking a
-        // non-client caption click enters a native modal loop until Windows receives button-up.
-        var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true };
-        start.ArgumentList.Add(typeof(PasswordWindowTest).Assembly.Location);
-        start.ArgumentList.Add("--caption-target");
-        using var target = Process.Start(start) ?? throw new Exception("Could not launch the isolated caption target.");
-        try
-        {
-            await WaitFor(() => { target.Refresh(); return target.MainWindowHandle != 0 ? target : null; });
-            nint hwnd = target.MainWindowHandle;
-            var desktop = Screen.PrimaryScreen!.Bounds;
-            var area = Screen.PrimaryScreen.WorkingArea;
-            int captionY = area.Top + SystemInformation.CaptionHeight / 2;
-            var hits = new List<int>();
-            for (int x = area.Right - 2; x > Math.Max(area.Left, area.Right - 300); x -= 2)
-            {
-                nint packed = (captionY << 16) | (x & 0xffff);
-                if (SendMessage(hwnd, 0x0084, 0, packed) == 8) hits.Add(x); // WM_NCHITTEST, HTMINBUTTON
-            }
-            if (hits.Count == 0) throw new Exception("The native minimize button was not found.");
-            var minus = new Point(hits[hits.Count / 2], captionY);
-            if (sharingBar.Bounds.Contains(minus) || WindowFromPoint(minus) != hwnd)
-                throw new Exception("Another window covers the target's minimize button.");
-
-            Size frame = view.Image!.Size;
-            float zoom = Math.Min((float)view.Width / frame.Width, (float)view.Height / frame.Height);
-            int w = (int)(frame.Width * zoom), h = (int)(frame.Height * zoom);
-            int vx = (view.Width - w) / 2 + (int)Math.Round((minus.X - desktop.Left) * (w - 1d) / (desktop.Width - 1));
-            int vy = (view.Height - h) / 2 + (int)Math.Round((minus.Y - desktop.Top) * (h - 1d) / (desktop.Height - 1));
-            nint point = (vy << 16) | (vx & 0xffff);
-            // WM_MOUSEMOVE is coalesced in the viewer. Wait for a genuine pointer observation on
-            // the shared desktop before pressing the actual Windows caption button.
-            Point seen = Point.Empty;
-            void Moved(object? sender, MouseEventArgs e) => seen = e.Location;
-            view.MouseMove += Moved;
-            try
-            {
-                for (int attempt = 0; attempt < 20; attempt++)
-                {
-                    PostMessage(view.Handle, 0x0200, 0, point);
-                    await Task.Delay(100);
-                    if (Math.Abs(Cursor.Position.X - minus.X) <= 2 && Math.Abs(Cursor.Position.Y - minus.Y) <= 2) break;
-                }
-                // Windows can legitimately clip the pointer for an inactive, synthetic viewer. The
-                // click itself carries its absolute target; verify its native outcome independently.
-                PostMessage(view.Handle, 0x0201, 1, point);
-                await Task.Delay(120);
-                PostMessage(view.Handle, 0x0202, 0, point);
-                try { await WaitFor(() => IsIconic(hwnd) ? target : null); }
-                catch (TimeoutException e)
-                {
-                    throw new Exception($"Native minimize failed. desktop={desktop}, frame={frame.Width}x{frame.Height}, " +
-                        $"viewer={view.ClientSize}, viewerVisible={view.Visible}, sent=({vx},{vy}), received={seen}, " +
-                        $"expectedPointer={minus}, actualPointer={Cursor.Position}, bar={sharingBar.Bounds}, " +
-                        $"target={hwnd}, atTarget={WindowFromPoint(minus)}, atPointer={WindowFromPoint(Cursor.Position)}", e);
-                }
-            }
-            finally { view.MouseMove -= Moved; }
-            var afterMinimize = view.Image;
-            await WaitFor(() => sharingBar.Visible && view.Image is not null && !ReferenceEquals(afterMinimize, view.Image) ? view : null);
-        }
-        finally
-        {
-            if (!target.HasExited)
-            {
-                target.CloseMainWindow();
-                if (!target.WaitForExit(2000)) target.Kill(entireProcessTree: true);
-            }
-        }
-    }
-
-    [DllImport("user32.dll")]
-    private static extern bool IsIconic(nint window);
 
     private static Form? Open(string title) => Application.OpenForms.Cast<Form>().FirstOrDefault(f => f.Text == title);
     private static Button Button(Control form, string text) => Descendants(form).OfType<Button>().Single(b => b.Text == text);
@@ -254,9 +179,6 @@ internal static class PasswordWindowTest
 
     [DllImport("user32.dll")]
     private static extern nint WindowFromPoint(Point point);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern nint SendMessage(nint window, uint message, nint wParam, nint lParam);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);
