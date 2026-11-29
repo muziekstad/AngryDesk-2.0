@@ -54,6 +54,7 @@ internal static class DesktopRoundTrip
         using var viewStop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
         var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var restoredDesktop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var inputs = Channel.CreateBounded<DesktopInput>(32);
         var desktop = Screen.FromControl(form).Bounds;
         using var hardware = new WindowsDesktopInput(() => desktop);
@@ -70,6 +71,9 @@ internal static class DesktopRoundTrip
         }, relay);
         var previousPointer = Cursor.Position;
         int phase = 0, frames = 0;
+        var shortcut = new List<DesktopInput>();
+        var receivedShortcut = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool observingShortcut = false;
         bool consent = false, granted = false;
         Task host;
         if (withPassword)
@@ -84,6 +88,13 @@ internal static class DesktopRoundTrip
             return Task.FromResult(SessionAccess.Control);
         }, () => ScreenSessionWindow.CaptureScreen(desktop, Math.Min(1280, desktop.Width), 85), hostStop.Token, input =>
         {
+            if (observingShortcut)
+            {
+                // Inspect the authenticated command without minimizing both roles on this shared CI desktop.
+                shortcut.Add(input);
+                if (shortcut.Count == 5) receivedShortcut.TrySetResult();
+                return;
+            }
             if (!consent) throw new Exception("Input before consent.");
             if ((input.Action is InputAction.KeyDown or InputAction.KeyUp) && (!field.Focused || !form.ContainsFocus))
                 throw new Exception("Input test's own text field did not acquire focus.");
@@ -120,12 +131,33 @@ internal static class DesktopRoundTrip
             }
             else if (phase == 2 && color.G > 190 && color.R < 60 && color.B < 60)
                 changed.TrySetResult();
+            else if (phase == 3 && color.G > 190 && color.R < 60 && color.B < 60)
+                restoredDesktop.TrySetResult();
         }, viewStop.Token, inputs.Reader, withPassword ? PasswordKey.Derive(number, password, identity) : null);
         try
         {
             Task first = await Task.WhenAny(changed.Task, host, view).WaitAsync(deadline.Token);
             await first;
             if (first != changed.Task) throw new Exception("Session closed before the viewer received the changed desktop.");
+            // An offscreen viewer keeps the helper and target from competing for native
+            // focus and mouse capture on this single Windows runner.
+            await CaptionTarget.MinimizeAsync(viewer, InViewer, desktop, async () =>
+            {
+                phase = 3;
+                await restoredDesktop.Task.WaitAsync(deadline.Token);
+            }, deadline.Token);
+            Console.WriteLine("PASS remote native minimize and restored underlying desktop rendered over the same session");
+            if (!withPassword)
+            {
+                observingShortcut = true;
+                viewer.ShowRemoteDesktop();
+                await receivedShortcut.Task.WaitAsync(deadline.Token);
+                DesktopInput[] expected = [new(InputAction.ReleaseAll), new(InputAction.KeyDown, Value: (short)Keys.LWin),
+                    new(InputAction.KeyDown, Value: (short)Keys.D), new(InputAction.KeyUp, Value: (short)Keys.D),
+                    new(InputAction.KeyUp, Value: (short)Keys.LWin)];
+                if (!shortcut.SequenceEqual(expected)) throw new Exception("Incorrect remote Show Desktop command.");
+                Console.WriteLine("PASS remote Show Desktop key sequence received inside the control session");
+            }
             Console.WriteLine($"PASS {(withPassword ? "saved PC + password" : "one-time invitation")}, real Windows desktop capture, viewer click, host text entry, changed JPEG rendered ({frames} frames)");
         }
         catch (OperationCanceledException ex) when (deadline.IsCancellationRequested)
