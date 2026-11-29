@@ -23,10 +23,12 @@ internal sealed partial class ScreenSessionWindow
         KeyPreview = true;
         var desktop = new Button { Text = "Bureaublad tonen", AutoSize = true, TabStop = false };
         desktop.Click += (_, _) => { screen.ShowRemoteDesktop(); screen.Focus(); };
+        var minimize = new Button { Text = "Hoofd minimaliseren", AutoSize = true, TabStop = false };
+        minimize.Click += (_, _) => WindowState = FormWindowState.Minimized;
         var end = new Button { Text = "Sessie stoppen", AutoSize = true, TabStop = false };
         end.Click += (_, _) => session?.Cancel();
         changeView.Click += (_, _) => ToggleViewerMode();
-        viewerToolbar.Controls.AddRange([desktop, changeView, end]);
+        viewerToolbar.Controls.AddRange([desktop, changeView, minimize, end]);
         sessionPanel.Controls.Add(viewerToolbar);
         viewerToolbar.BringToFront();
         sessionPanel.SizeChanged += (_, _) => PositionToolbar();

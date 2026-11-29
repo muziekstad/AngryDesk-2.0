@@ -97,6 +97,15 @@ internal static class PasswordWindowTest
                         await WaitFor(() => session.FormBorderStyle != FormBorderStyle.None ? session : null);
                         if (view.RectangleToScreen(view.ClientRectangle) != session.RectangleToScreen(session.ClientRectangle))
                             throw new Exception("Setup fields took space in windowed presentation.");
+                        Button(session, "Hoofd minimaliseren").PerformClick();
+                        var beforeMinimize = view.Image;
+                        await WaitFor(() => session.WindowState == FormWindowState.Minimized && view.Image is not null &&
+                            !ReferenceEquals(beforeMinimize, view.Image) ? view : null);
+                        session.WindowState = FormWindowState.Normal;
+                        session.Activate();
+                        // Reveal the toolbar if the local window was minimized for longer than its timeout.
+                        PostMessage(view.Handle, 0x0200, 0, view.Width / 2);
+                        await WaitFor(() => Button(session, "Volledig scherm (F11)").Visible ? session : null);
                         Button(session, "Volledig scherm (F11)").PerformClick();
                         await WaitFor(() => view.RectangleToScreen(view.ClientRectangle) == monitor ? view : null);
                         using (var target = new Form { StartPosition = FormStartPosition.CenterScreen,
@@ -114,22 +123,45 @@ internal static class PasswordWindowTest
                             var image = view.Image!;
                             double zoom = Math.Min((double)view.Width / image.Width, (double)view.Height / image.Height);
                             int w = (int)(image.Width * zoom), h = (int)(image.Height * zoom);
-                            int x = (view.Width - w) / 2 + (int)Math.Round((dest.X - desktop.X) * (w - 1d) / (desktop.Width - 1));
-                            int y = (view.Height - h) / 2 + (int)Math.Round((dest.Y - desktop.Y) * (h - 1d) / (desktop.Height - 1));
-                            var point = (nint)((y << 16) | x);
-                            PostMessage(view.Handle, 0x0201, 1, point);
-                            PostMessage(view.Handle, 0x0202, 0, point);
+                            void ClickRemote(Point remote)
+                            {
+                                int x = (view.Width - w) / 2 + (int)Math.Round((remote.X - desktop.X) * (w - 1d) / (desktop.Width - 1));
+                                int y = (view.Height - h) / 2 + (int)Math.Round((remote.Y - desktop.Y) * (h - 1d) / (desktop.Height - 1));
+                                nint point = (y << 16) | (x & 0xffff);
+                                PostMessage(view.Handle, 0x0201, 1, point);
+                                PostMessage(view.Handle, 0x0202, 0, point);
+                            }
+                            ClickRemote(dest);
                             await WaitFor(() => clicks == 1 && field.Focused ? field : null);
                             PostMessage(view.Handle, 0x0100, (int)Keys.A, 1);
                             PostMessage(view.Handle, 0x0101, (int)Keys.A, unchecked((int)0xc0000001));
                             await WaitFor(() => field.Text.Equals("a", StringComparison.OrdinalIgnoreCase) ? field : null);
+                            target.WindowState = FormWindowState.Maximized;
+                            await Task.Yield();
+                            var area = Screen.FromControl(target).WorkingArea;
+                            int captionY = (area.Top + target.PointToScreen(Point.Empty).Y) / 2;
+                            var minimum = new List<int>();
+                            for (int x = area.Right - 2; x > Math.Max(area.Left, area.Right - 300); x -= 2)
+                            {
+                                nint packed = (captionY << 16) | (x & 0xffff);
+                                if (SendMessage(target.Handle, 0x0084, 0, packed) == 8) minimum.Add(x); // WM_NCHITTEST, HTMINBUTTON
+                            }
+                            if (minimum.Count == 0) throw new Exception("The native minimize button was not located.");
+                            var minus = new Point(minimum[minimum.Count / 2], captionY);
+                            var sharingBar = Open("AngryDesk – Pc wordt bediend")!;
+                            if (sharingBar.Bounds.Contains(minus)) throw new Exception("The stop indicator covers the remote minimize button.");
+                            ClickRemote(minus);
+                            await WaitFor(() => target.WindowState == FormWindowState.Minimized ? target : null);
+                            var afterRemoteMinimize = view.Image;
+                            await WaitFor(() => sharingBar.Visible && view.Image is not null &&
+                                !ReferenceEquals(afterRemoteMinimize, view.Image) ? view : null);
                         }
                         Button(Open("AngryDesk – Pc wordt bediend")!, "Sessie stoppen en pauzeren").PerformClick();
                         await WaitFor(() => host.Visible && view.Image is null ? host : null);
                         if (session.FormBorderStyle == FormBorderStyle.None || !Descendants(session).OfType<TextBox>().Any(t => t.Visible))
                             throw new Exception("The session did not return to the regular window after stopping.");
                         session.Close();
-                        Console.WriteLine($"PASS Windows forms ({(request ? "fixed ID and local approval, no password" : migrate ? "existing password locally activated" : "new password without mode selector")}): full monitor, remote taskbar hit-test, F11, windowed layout, actual viewer click and typing, restored window on Stop");
+                        Console.WriteLine($"PASS Windows forms ({(request ? "fixed ID and local approval, no password" : migrate ? "existing password locally activated" : "new password without mode selector")}): full monitor, remote taskbar hit-test, F11, windowed layout, actual viewer click and typing, native remote minimize with continuing frames, local minimize and restore, host Stop");
                         result.TrySetResult();
                     }
                     catch (Exception e) { result.TrySetException(e); }
@@ -163,6 +195,9 @@ internal static class PasswordWindowTest
 
     [DllImport("user32.dll")]
     private static extern nint WindowFromPoint(Point point);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint SendMessage(nint window, uint message, nint wParam, nint lParam);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);

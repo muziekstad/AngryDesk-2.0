@@ -218,11 +218,17 @@ internal sealed partial class ScreenSessionWindow : Form
         sessionPanel.Visible = false;
         stopSharing.Visible = true;
         ClientSize = LogicalToDeviceUnits(new Size(230, 38));
-        int margin = LogicalToDeviceUnits(10);
-        Location = new Point(Math.Max(workingArea.Left, workingArea.Right - Width - margin),
-            Math.Min(workingArea.Top + margin, Math.Max(workingArea.Top, workingArea.Bottom - Height)));
+        PositionSharingBar(this, workingArea);
         TopMost = true;
         stopSharing.Focus();
+    }
+
+    internal static void PositionSharingBar(Form bar, Rectangle workingArea)
+    {
+        // Keep the application's minimize, maximize and close buttons and the taskbar reachable.
+        int margin = bar.LogicalToDeviceUnits(10);
+        bar.Location = new Point(workingArea.Left + Math.Min(margin, Math.Max(0, workingArea.Width - bar.Width)),
+            workingArea.Top + Math.Max(0, (workingArea.Height - bar.Height) / 2));
     }
 
     internal void RestoreSessionWindow()

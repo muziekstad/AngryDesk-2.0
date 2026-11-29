@@ -117,5 +117,5 @@ jobs:
           cat downloads/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
           gh release create v2.2.2 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title 'AngryDesk 2.2.2 voor Windows' \
-            --notes 'Hoofd opent het gedeelde bureaublad op volledig scherm. Beweeg de muis midden bovenaan voor Bureaublad tonen, Venster en Sessie stoppen. Met F11 wissel je tussen volledig scherm en venster. Werkt ook met Cliënt 2.2.1.' \
+            --notes 'Hoofd opent het gedeelde bureaublad op volledig scherm. Beweeg de muis midden bovenaan voor Bureaublad tonen, Venster en Sessie stoppen. Met F11 wissel je tussen volledig scherm en venster. Werk ook Cliënt bij. Zijn verplaatsbare stopknop staat halverwege de linkerkant en houdt de knoppen van andere vensters vrij.' \
             downloads/*
