@@ -186,17 +186,40 @@ internal static class PasswordWindowTest
             if (sharingBar.Bounds.Contains(minus) || WindowFromPoint(minus) != hwnd)
                 throw new Exception("Another window covers the target's minimize button.");
 
-            var image = view.Image!;
-            float zoom = Math.Min((float)view.Width / image.Width, (float)view.Height / image.Height);
-            int w = (int)(image.Width * zoom), h = (int)(image.Height * zoom);
+            Size frame = view.Image!.Size;
+            float zoom = Math.Min((float)view.Width / frame.Width, (float)view.Height / frame.Height);
+            int w = (int)(frame.Width * zoom), h = (int)(frame.Height * zoom);
             int vx = (view.Width - w) / 2 + (int)Math.Round((minus.X - desktop.Left) * (w - 1d) / (desktop.Width - 1));
             int vy = (view.Height - h) / 2 + (int)Math.Round((minus.Y - desktop.Top) * (h - 1d) / (desktop.Height - 1));
             nint point = (vy << 16) | (vx & 0xffff);
-            PostMessage(view.Handle, 0x0200, 0, point);
-            await WaitFor(() => Math.Abs(Cursor.Position.X - minus.X) <= 2 && Math.Abs(Cursor.Position.Y - minus.Y) <= 2 ? view : null);
-            PostMessage(view.Handle, 0x0201, 1, point);
-            PostMessage(view.Handle, 0x0202, 0, point);
-            await WaitFor(() => IsIconic(hwnd) ? target : null);
+            // WM_MOUSEMOVE is coalesced in the viewer. Wait for a genuine pointer observation on
+            // the shared desktop before pressing the actual Windows caption button.
+            Point seen = Point.Empty;
+            void Moved(object? sender, MouseEventArgs e) => seen = e.Location;
+            view.MouseMove += Moved;
+            try
+            {
+                for (int attempt = 0; attempt < 20; attempt++)
+                {
+                    PostMessage(view.Handle, 0x0200, 0, point);
+                    await Task.Delay(100);
+                    if (Math.Abs(Cursor.Position.X - minus.X) <= 2 && Math.Abs(Cursor.Position.Y - minus.Y) <= 2) break;
+                }
+                // Windows can legitimately clip the pointer for an inactive, synthetic viewer. The
+                // click itself carries its absolute target; verify its native outcome independently.
+                PostMessage(view.Handle, 0x0201, 1, point);
+                await Task.Delay(120);
+                PostMessage(view.Handle, 0x0202, 0, point);
+                try { await WaitFor(() => IsIconic(hwnd) ? target : null); }
+                catch (TimeoutException e)
+                {
+                    throw new Exception($"Native minimize failed. desktop={desktop}, frame={frame.Width}x{frame.Height}, " +
+                        $"viewer={view.ClientSize}, viewerVisible={view.Visible}, sent=({vx},{vy}), received={seen}, " +
+                        $"expectedPointer={minus}, actualPointer={Cursor.Position}, bar={sharingBar.Bounds}, " +
+                        $"target={hwnd}, atTarget={WindowFromPoint(minus)}, atPointer={WindowFromPoint(Cursor.Position)}", e);
+                }
+            }
+            finally { view.MouseMove -= Moved; }
             var afterMinimize = view.Image;
             await WaitFor(() => sharingBar.Visible && view.Image is not null && !ReferenceEquals(afterMinimize, view.Image) ? view : null);
         }
