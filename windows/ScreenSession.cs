@@ -1,8 +1,11 @@
 using System.Buffers.Binary;
+using System.Threading.Channels;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
 namespace AngryDesk;
+
+internal enum SessionAccess { Deny, View, Control }
 
 internal static class ScreenSession
 {
@@ -10,8 +13,11 @@ internal static class ScreenSession
     private const int TokenBytes = 32;
     private const byte SessionAcceptedWithIdentity = 2;
 
+    private const byte SessionAcceptedWithControl = 3;
+
     internal static async Task ShareAsync(InternetRelay relay, string shortCode, Guid identity, Action registered,
-        Func<Task<bool>> requestConsent, Func<byte[]> captureFrame, CancellationToken cancellationToken)
+        Func<bool, Task<SessionAccess>> requestConsent, Func<byte[]> captureFrame, CancellationToken cancellationToken,
+        Action<DesktopInput>? applyInput = null)
     {
         using RSA key = RSA.Create(2048);
         var request = new CertificateRequest("CN=angrydesk-peer", key, HashAlgorithmName.SHA256,
@@ -27,32 +33,43 @@ internal static class ScreenSession
         using var handshakeDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         handshakeDeadline.CancelAfter(TimeSpan.FromSeconds(25));
         await Invitation.AuthenticateAsync(connection, shortCode, pin, handshakeDeadline.Token);
-        await using var stream = await SessionTransport.OpenHostAsync(connection, certificate, handshakeDeadline.Token);
+        await using var stream = await SessionTransport.OpenHostAsync(connection, certificate, handshakeDeadline.Token,
+            offerControl: applyInput is not null);
         byte[] proof = new byte[TokenBytes];
         await stream.ReadExactlyAsync(proof, handshakeDeadline.Token);
         if (!CryptographicOperations.FixedTimeEquals(proof, token))
             throw new IOException("De uitnodiging klopt niet.");
 
-        if (!await requestConsent())
-            return;
-
+        bool negotiated = applyInput is not null && stream.NegotiatedApplicationProtocol == SessionTransport.ControlProtocol;
+        SessionAccess access = await requestConsent(negotiated);
+        if (access == SessionAccess.Deny) return;
+        bool control = negotiated && access == SessionAccess.Control;
         cancellationToken.ThrowIfCancellationRequested();
-        await stream.WriteAsync(new byte[] { SessionAcceptedWithIdentity }, cancellationToken);
+        await stream.WriteAsync(new byte[] { control ? SessionAcceptedWithControl : SessionAcceptedWithIdentity }, cancellationToken);
         await stream.WriteAsync(identity.ToByteArray(), cancellationToken);
-        byte[] length = new byte[sizeof(int)];
-        while (true)
+        if (control)
+            await RunDuplexAsync(SendFramesAsync, ct => DesktopInput.ReceiveAsync(stream, applyInput!, ct), cancellationToken);
+        else
+            await SendFramesAsync(cancellationToken);
+
+        async Task SendFramesAsync(CancellationToken ct)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            byte[] frame = captureFrame();
-            BinaryPrimitives.WriteInt32BigEndian(length, frame.Length);
-            await stream.WriteAsync(length, cancellationToken);
-            await stream.WriteAsync(frame, cancellationToken);
-            await Task.Delay(350, cancellationToken);
+            byte[] length = new byte[sizeof(int)];
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                byte[] frame = captureFrame();
+                BinaryPrimitives.WriteInt32BigEndian(length, frame.Length);
+                await stream.WriteAsync(length, ct);
+                await stream.WriteAsync(frame, ct);
+                await Task.Delay(control ? 90 : 350, ct);
+            }
         }
     }
 
     internal static async Task ViewAsync(InternetRelay relay, string code, Action waitingForConsent,
-        Action<Guid> acceptedIdentity, Action<byte[]> receiveFrame, CancellationToken cancellationToken)
+        Action<Guid, bool> acceptedIdentity, Action<byte[]> receiveFrame, CancellationToken cancellationToken,
+        ChannelReader<DesktopInput>? input = null)
     {
         if (!Invitation.IsCode(code))
             throw new ArgumentException("Vul de 8-cijferige internetcode in.");
@@ -61,16 +78,19 @@ internal static class ScreenSession
         connectDeadline.CancelAfter(TimeSpan.FromSeconds(25));
         await using Stream connection = await relay.JoinByCodeAsync(code, connectDeadline.Token);
         byte[] pin = await Invitation.AuthenticateAsync(connection, code, null, connectDeadline.Token);
-        await using var stream = await SessionTransport.OpenClientAsync(connection, pin, connectDeadline.Token);
+        await using var stream = await SessionTransport.OpenClientAsync(connection, pin, connectDeadline.Token,
+            offerControl: input is not null);
         await stream.WriteAsync(Invitation.SessionToken(code), connectDeadline.Token);
         waitingForConsent();
         byte[] accepted = new byte[1];
         await stream.ReadExactlyAsync(accepted, cancellationToken);
-        if (accepted[0] is not (1 or SessionAcceptedWithIdentity))
+        bool control = accepted[0] == SessionAcceptedWithControl && input is not null &&
+            stream.NegotiatedApplicationProtocol == SessionTransport.ControlProtocol;
+        if (!control && accepted[0] is not (1 or SessionAcceptedWithIdentity))
             throw new IOException("De host heeft geen toestemming gegeven.");
 
         Guid remoteId = Guid.Empty;
-        if (accepted[0] == SessionAcceptedWithIdentity)
+        if (control || accepted[0] == SessionAcceptedWithIdentity)
         {
             byte[] identity = new byte[16];
             await stream.ReadExactlyAsync(identity, cancellationToken);
@@ -79,10 +99,36 @@ internal static class ScreenSession
                 throw new IOException("De host stuurde een ongeldige apparaat-ID.");
         }
 
-        acceptedIdentity(remoteId);
-        byte[] length = new byte[sizeof(int)];
-        while (true)
-            receiveFrame(await ReadFrameAsync(stream, length, cancellationToken));
+        acceptedIdentity(remoteId, control);
+        if (control)
+            await RunDuplexAsync(ReceiveFramesAsync, ct => DesktopInput.SendAsync(stream, input!, ct), cancellationToken);
+        else
+            await ReceiveFramesAsync(cancellationToken);
+
+        async Task ReceiveFramesAsync(CancellationToken ct)
+        {
+            byte[] length = new byte[sizeof(int)];
+            while (true)
+                receiveFrame(await ReadFrameAsync(stream, length, ct));
+        }
+    }
+
+    private static async Task RunDuplexAsync(Func<CancellationToken, Task> receive, Func<CancellationToken, Task> send,
+        CancellationToken token)
+    {
+        using var session = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task first = receive(session.Token), second = send(session.Token);
+        Task ended = await Task.WhenAny(first, second);
+        try { await ended; }
+        finally
+        {
+            session.Cancel();
+            try { await Task.WhenAll(first, second); }
+            catch when (first.IsFaulted || second.IsFaulted || session.IsCancellationRequested)
+            {
+                // The first completion carries the session outcome. Observe the sibling during shutdown.
+            }
+        }
     }
 
     internal static async Task<byte[]> ReadFrameAsync(Stream stream, byte[] length, CancellationToken token)

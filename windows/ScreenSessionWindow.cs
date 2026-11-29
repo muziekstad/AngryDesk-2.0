@@ -1,4 +1,5 @@
 using System.Drawing.Imaging;
+using System.Threading.Channels;
 using System.Security.Cryptography;
 
 namespace AngryDesk;
@@ -8,10 +9,10 @@ internal sealed class ScreenSessionWindow : Form
     private readonly Guid? localId;
     private readonly Action<Guid> recordConnection;
     private readonly TextBox invite = new() { Dock = DockStyle.Top, PlaceholderText = "8-cijferige internetcode", AccessibleName = "Tijdelijke uitnodiging", MaxLength = 9 };
-    private readonly PictureBox screen = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom };
+    private readonly RemoteScreenView screen = new();
     private readonly Label status = new() { Dock = DockStyle.Bottom, AutoSize = true };
     private readonly Button host = new() { Text = "Nieuwe code", AutoSize = true };
-    private readonly Button join = new() { Text = "Meekijken", AutoSize = true };
+    private readonly Button join = new() { Text = "Verbinden", AutoSize = true };
     private readonly Button stop = new() { Text = "Stoppen", AutoSize = true, Enabled = false };
     private readonly ComboBox displays = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
     private readonly ComboBox quality = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
@@ -119,6 +120,7 @@ internal sealed class ScreenSessionWindow : Form
         }
         finally
         {
+            screen.DisableInput();
             session = null;
             RestoreSessionWindow();
             host.Enabled = join.Enabled = displays.Enabled = quality.Enabled = true;
@@ -149,29 +151,49 @@ internal sealed class ScreenSessionWindow : Form
             _ => (1600, 72L)
         };
         Guid identity = localId ?? throw new InvalidOperationException("Apparaat-ID ontbreekt. Scherm delen is niet beschikbaar.");
+        Rectangle DisplayBounds() => Screen.AllScreens.FirstOrDefault(item => item.DeviceName == displayName)?.Bounds
+            ?? throw new InvalidOperationException("Het gekozen beeldscherm is losgekoppeld.");
+        using var desktopInput = new WindowsDesktopInput(DisplayBounds);
         string code = Invitation.CreateCode();
         status.Text = "Verbinding met de AngryDesk-relay wordt opgezet.";
         await ScreenSession.ShareAsync(InternetRelay.Default, code, identity, () =>
         {
             invite.Text = code[..4] + " " + code[4..];
             status.Text = "Deel de internetuitnodiging via een vertrouwd kanaal.";
-        }, () =>
+        }, supported =>
         {
-            bool allowed = MessageBox.Show(this, "Scherm delen met de ontvanger van je internetuitnodiging?",
-                "AngryDesk – Toestemming", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-                MessageBoxDefaultButton.Button2) == DialogResult.Yes;
-            if (allowed)
+            SessionAccess access = AskPermission(supported);
+            if (access != SessionAccess.Deny)
             {
                 invite.Clear();
                 ShowSharingBar(Screen.FromControl(this).WorkingArea);
+                if (access == SessionAccess.Control)
+                {
+                    Text = "AngryDesk – Pc wordt bediend";
+                    stopSharing.Text = "Bediening en delen stoppen";
+                }
             }
-            return Task.FromResult(allowed);
-        }, () =>
+            return Task.FromResult(access);
+        }, () => CaptureScreen(DisplayBounds(), width, jpegQuality), cancellationToken, desktopInput.Apply);
+    }
+
+    private SessionAccess AskPermission(bool supportsControl)
+    {
+        var view = new TaskDialogButton("Alleen meekijken");
+        var control = new TaskDialogButton("Muis en toetsenbord toestaan");
+        var cancel = TaskDialogButton.Cancel;
+        var page = new TaskDialogPage
         {
-            Screen display = Screen.AllScreens.FirstOrDefault(item => item.DeviceName == displayName)
-                ?? throw new InvalidOperationException("Het gekozen beeldscherm is losgekoppeld.");
-            return CaptureScreen(display.Bounds, width, jpegQuality);
-        }, cancellationToken);
+            Caption = "AngryDesk – Toestemming", Heading = "Wat mag de andere pc doen?",
+            Text = supportsControl ? "Kies of de ander ook mag klikken en typen op je pc. Je kunt de sessie op elk moment stoppen."
+                : "De andere pc vraagt om je scherm te bekijken.",
+            AllowCancel = true, DefaultButton = cancel
+        };
+        page.Buttons.Add(view);
+        if (supportsControl) page.Buttons.Add(control);
+        page.Buttons.Add(cancel);
+        TaskDialogButton answer = TaskDialog.ShowDialog(this, page);
+        return answer == control ? SessionAccess.Control : answer == view ? SessionAccess.View : SessionAccess.Deny;
     }
 
     internal void ShowSharingBar(Rectangle workingArea)
@@ -202,6 +224,7 @@ internal sealed class ScreenSessionWindow : Form
         MaximizeBox = true;
         Text = "AngryDesk – Schermsessie";
         stopSharing.Visible = false;
+        stopSharing.Text = "Delen stoppen";
         sessionPanel.Visible = true;
         Bounds = previous;
         WindowState = setupState;
@@ -212,19 +235,24 @@ internal sealed class ScreenSessionWindow : Form
         string code = invite.Text.Trim().Replace(" ", "").Replace("-", "");
         Guid remoteId = Guid.Empty;
         bool firstFrame = true;
-        bool accepted = false;
+        bool accepted = false, canControl = false;
+        var inputs = Channel.CreateBounded<DesktopInput>(new BoundedChannelOptions(128)
+        {
+            SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait
+        });
         status.Text = "Verbinden met de delende pc…";
         try
         {
             await ScreenSession.ViewAsync(InternetRelay.Default, code,
                 () => status.Text = "Wachten op toestemming van de delende pc…",
-                id =>
+                (id, control) =>
                 {
                     remoteId = id;
+                    canControl = control;
                     accepted = true;
                     invite.Clear();
                     status.Text = "Toestemming ontvangen. Wachten op het eerste beeld…";
-                }, ReceiveFrame, cancellationToken);
+                }, ReceiveFrame, cancellationToken, inputs.Reader);
         }
         catch (Exception error) when (error is EndOfStreamException or System.Net.WebSockets.WebSocketException ||
             error is IOException { InnerException: System.Net.WebSockets.WebSocketException })
@@ -239,21 +267,28 @@ internal sealed class ScreenSessionWindow : Form
                 _ => "De schermdeling is beëindigd of de verbinding is weggevallen."
             };
             throw new IOException(reason + Environment.NewLine +
-                "Klik op de delende pc op ‘Nieuwe code’. Vul die code hier in en kies ‘Meekijken’.", error);
+                "Klik op de delende pc op ‘Nieuwe code’. Vul die code hier in en kies ‘Verbinden’.", error);
+        }
+
+        finally
+        {
+            screen.DisableInput();
+            inputs.Writer.TryComplete();
         }
 
         void ReceiveFrame(byte[] frame)
         {
-            using var bytes = new MemoryStream(frame, writable: false);
-            using var decoded = Image.FromStream(bytes, useEmbeddedColorManagement: false, validateImageData: true);
-            var previous = screen.Image;
-            screen.Image = new Bitmap(decoded);
-            previous?.Dispose();
+            screen.DisplayFrame(frame);
             if (firstFrame)
             {
                 firstFrame = false;
-                status.Text = remoteId == Guid.Empty
-                    ? "Meekijken actief. Deze hostversie geeft geen apparaat-ID door." : "Meekijken actief.";
+                WindowState = FormWindowState.Maximized;
+                if (canControl)
+                {
+                    screen.EnableInput(inputs.Writer, () => session?.Cancel());
+                    status.Text = "Bediening actief. Klik in het beeld om de andere pc te bedienen.";
+                }
+                else status.Text = "Alleen meekijken. Muis en toetsenbord staan uit.";
                 if (remoteId == Guid.Empty)
                     return;
                 try
@@ -269,7 +304,7 @@ internal sealed class ScreenSessionWindow : Form
         }
     }
 
-    private static byte[] CaptureScreen(Rectangle source, int width, long quality)
+    internal static byte[] CaptureScreen(Rectangle source, int width, long quality)
     {
         using var capture = new Bitmap(source.Width, source.Height);
         using (Graphics graphics = Graphics.FromImage(capture))

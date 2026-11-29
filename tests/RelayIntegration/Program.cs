@@ -1,3 +1,4 @@
+using System.Net.Http;
 using System.Net.WebSockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
@@ -32,6 +33,7 @@ http.SslOptions.CertificateChainPolicy = new X509ChainPolicy { TrustMode = X509C
 http.SslOptions.CertificateChainPolicy.CustomTrustStore.Add(certificate);
 using var trustedInvoker = new HttpMessageInvoker(http);
 var relay = InternetRelay.ForLoopback(endpoint, trustedInvoker);
+await DesktopRoundTrip.RunAsync(relay);
 await TestFrameBoundariesAsync();
 await TestWrongCodeAsync(relay);
 await TestConsentAsync(relay, marker, allow: false);
@@ -65,9 +67,9 @@ static async Task TestWrongCodeAsync(InternetRelay relay)
     Require(Invitation.Locator(code).SequenceEqual(Invitation.Locator(wrong)), "Test requires a matching locator.");
     var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     Task host = ScreenSession.ShareAsync(relay, code, Guid.NewGuid(), ready.SetResult,
-        () => throw Unexpected(), () => throw Unexpected(), deadline.Token);
+        _ => throw Unexpected(), () => throw Unexpected(), deadline.Token);
     await ReadyOrFailureAsync(ready.Task, host, deadline.Token);
-    Task viewer = ScreenSession.ViewAsync(relay, wrong, () => throw Unexpected(), _ => throw Unexpected(),
+    Task viewer = ScreenSession.ViewAsync(relay, wrong, () => throw Unexpected(), (_, _) => throw Unexpected(),
         _ => throw Unexpected(), deadline.Token);
     Exception[] errors = await Task.WhenAll(AuthFailureAsync(host), AuthFailureAsync(viewer)).WaitAsync(deadline.Token);
     Require(errors.Any(e => e is CryptoException), "Wrong invitation did not fail cryptographic authentication.");
@@ -93,22 +95,24 @@ static async Task TestConsentAsync(InternetRelay relay, byte[] marker, bool allo
     var prompted = Signal();
     var waiting = Signal();
     var received = Signal();
-    var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var decision = new TaskCompletionSource<SessionAccess>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var attemptedInput = System.Threading.Channels.Channel.CreateBounded<DesktopInput>(1);
+    attemptedInput.Writer.TryWrite(new DesktopInput(InputAction.KeyDown, Value: 65));
     int captured = 0, accepted = 0, frames = 0;
     Task host = ScreenSession.ShareAsync(relay, code, identity, registered.SetResult,
-        () => { prompted.SetResult(); return decision.Task.WaitAsync(hostStop.Token); },
+        supported => { Require(supported, "Control negotiation failed."); prompted.SetResult(); return decision.Task.WaitAsync(hostStop.Token); },
         () =>
         {
-            Require(decision.Task.IsCompletedSuccessfully && decision.Task.Result, "Captured without consent.");
+            Require(decision.Task.IsCompletedSuccessfully && decision.Task.Result == SessionAccess.View, "Captured without consent.");
             int sequence = Interlocked.Increment(ref captured);
             System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(marker.Length), sequence);
             return payload;
-        }, hostStop.Token);
+        }, hostStop.Token, _ => throw new InvalidOperationException("Input applied without control permission."));
     await ReadyOrFailureAsync(registered.Task, host, deadline.Token);
-    Task viewer = ScreenSession.ViewAsync(relay, code, waiting.SetResult, id =>
+    Task viewer = ScreenSession.ViewAsync(relay, code, waiting.SetResult, (id, control) =>
     {
-        Require(decision.Task.IsCompletedSuccessfully && decision.Task.Result, "Accepted without consent.");
-        Require(id == identity, "Unexpected peer identity.");
+        Require(decision.Task.IsCompletedSuccessfully && decision.Task.Result == SessionAccess.View, "Accepted without consent.");
+        Require(!control && id == identity, "Unexpected peer identity.");
         Interlocked.Increment(ref accepted);
     }, bytes =>
     {
@@ -119,7 +123,7 @@ static async Task TestConsentAsync(InternetRelay relay, byte[] marker, bool allo
             bytes.AsSpan(marker.Length + 4).SequenceEqual(payload.AsSpan(marker.Length + 4)), "Incorrect frame.");
         if (count == 180)
             received.TrySetResult();
-    }, deadline.Token);
+    }, deadline.Token, attemptedInput.Reader);
 
     Task bothReady = Task.WhenAll(prompted.Task, waiting.Task);
     await Task.WhenAny(bothReady, host, viewer).WaitAsync(deadline.Token);
@@ -129,7 +133,7 @@ static async Task TestConsentAsync(InternetRelay relay, byte[] marker, bool allo
     await Task.Delay(200, deadline.Token);
     Require(!host.IsCompleted && !viewer.IsCompleted && captured == 0 && accepted == 0 && !received.Task.IsCompleted,
         "Data or identity passed while the consent decision was pending.");
-    decision.SetResult(allow);
+    decision.SetResult(allow ? SessionAccess.View : SessionAccess.Deny);
 
     if (allow)
     {

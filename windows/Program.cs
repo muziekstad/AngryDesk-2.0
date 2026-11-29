@@ -328,7 +328,7 @@ internal sealed class MainWindow : Form
         details.Controls.Add(Caption("Toegang", 16));
         details.Controls.Add(Caption("De host moet iedere schermsessie goedkeuren."));
         details.Controls.Add(Caption("Verbinding", 16));
-        details.Controls.Add(Caption("Versleutelde schermdeling via de AngryDesk-internetrelay."));
+        details.Controls.Add(Caption("Meekijken of bedienen via de versleutelde verbinding. De delende pc kiest per sessie."));
         settings.Controls.Add(details);
         settings.ShowDialog(this);
     }
