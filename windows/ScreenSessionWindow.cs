@@ -29,6 +29,8 @@ internal sealed partial class ScreenSessionWindow : Form
         Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Padding = new Padding(16),
         Visible = false, AccessibleName = "Verbindingsstatus"
     };
+    private readonly Button back = new() { Text = "Terug naar adresboek", AutoSize = true, Visible = false };
+    private bool closeAfterSession;
     private CancellationTokenSource? session;
 
     public ScreenSessionWindow(string? deviceId, Action<Guid> recordConnection, string? initialCode = null, PasswordKey? password = null, InternetRelay? relay = null, RequestedDevice? requested = null)
@@ -54,7 +56,8 @@ internal sealed partial class ScreenSessionWindow : Form
         quality.SelectedIndex = 1;
         host.Visible = displays.Visible = quality.Visible = AppRole.CanHost;
         join.Visible = AppRole.CanView;
-        buttons.Controls.AddRange([host, join, stop, displays, quality]);
+        buttons.Controls.AddRange([host, join, back, stop, displays, quality]);
+        back.Click += (_, _) => Close();
         var copyInvite = new Button { Text = "Kopieer uitnodiging", AutoSize = true, Visible = AppRole.CanHost };
         copyInvite.Enabled = false;
         invite.TextChanged += (_, _) => copyInvite.Enabled = invite.TextLength > 0;
@@ -94,12 +97,13 @@ internal sealed partial class ScreenSessionWindow : Form
             Shown += (_, _) => invite.Focus();
         host.Click += async (_, _) => await RunAsync(ShareAsync);
         join.Click += async (_, _) => await RunAsync(ViewAsync);
-        stop.Click += (_, _) => session?.Cancel();
+        stop.Click += (_, _) => { if (password is not null || requested is not null) Close(); else session?.Cancel(); };
         FormClosing += (_, eventArgs) =>
         {
             if (session is null)
                 return;
             eventArgs.Cancel = true;
+            closeAfterSession = true;
             session.Cancel();
         };
     }
@@ -137,7 +141,12 @@ internal sealed partial class ScreenSessionWindow : Form
             RestoreSessionWindow();
             host.Enabled = join.Enabled = displays.Enabled = quality.Enabled = true;
             stop.Enabled = false;
-            if (password is not null || requested is not null) { join.Enabled = false; invite.Text = password?.Number ?? requested!.Number; }
+            if (password is not null || requested is not null)
+            {
+                join.Visible = false;
+                back.Visible = true;
+                invite.Text = password?.Number ?? requested!.Number;
+            }
             if (AppRole.CanView)
             {
                 screen.Visible = false;
@@ -149,6 +158,8 @@ internal sealed partial class ScreenSessionWindow : Form
             screen.Image = null;
             previous?.Dispose();
             if (password is null && requested is null) invite.Clear();
+            // Closing a modal session must return control to the address book after transport cleanup.
+            if (closeAfterSession && !IsDisposed) BeginInvoke((Action)Close);
         }
     }
 
@@ -301,9 +312,9 @@ internal sealed partial class ScreenSessionWindow : Form
             };
             if (password is not null && !accepted)
                 throw new IOException("Deze pc is niet beschikbaar of de wachtwoordaanmelding is niet gelukt. Controleer of Cliënt open en beschikbaar is.", error);
-            throw new IOException(reason + Environment.NewLine + (password is null
+            throw new IOException(reason + Environment.NewLine + (password is null && requested is null
                 ? "Klik op de delende pc op ‘Nieuwe code’. Vul die code hier in en kies ‘Verbinden’."
-                : "Sluit dit venster en klik op de pc in je adresboek om opnieuw te verbinden."), error);
+                : "Kies ‘Terug naar adresboek’ en klik opnieuw op de pc."), error);
         }
 
         finally

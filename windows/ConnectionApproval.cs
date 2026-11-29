@@ -26,6 +26,7 @@ internal static class ConnectionApproval
         dialog.AcceptButton = deny;
         dialog.CancelButton = deny;
         dialog.FormClosed += (_, _) => closed.TrySetResult();
+        if (owner.WindowState == FormWindowState.Minimized) owner.WindowState = FormWindowState.Normal;
         dialog.Show(owner);
         var ui = SynchronizationContext.Current!;
         using var cancel = token.Register(() => ui.Post(_ => { if (!dialog.IsDisposed) dialog.Close(); }, null));

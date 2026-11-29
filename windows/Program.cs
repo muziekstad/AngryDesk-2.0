@@ -284,6 +284,12 @@ internal sealed class MainWindow : Form
                     if (drained) return;
                     e.Cancel = true;
                     if (closing) return;
+                    if (e.CloseReason == CloseReason.UserClosing && receiver.Enabled)
+                    {
+                        var decision = ChooseClientCloseAction();
+                        if (decision == DialogResult.Yes) WindowState = FormWindowState.Minimized;
+                        if (decision != DialogResult.No) return;
+                    }
                     closing = true;
                     Enabled = false;
                     await receiver.SetAsync(null);
@@ -386,6 +392,27 @@ internal sealed class MainWindow : Form
             };
             Run(Reload);
         }
+    }
+
+    private DialogResult ChooseClientCloseAction()
+    {
+        using var dialog = new Form
+        {
+            Text = "AngryDesk – Cliënt sluiten", StartPosition = FormStartPosition.CenterParent,
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false
+        };
+        var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true,
+            FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(14) };
+        panel.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(400, 0),
+            Text = "Wil je later opnieuw verbinding kunnen maken? Laat Cliënt op de taakbalk beschikbaar met de toegang die je hebt ingesteld." });
+        var choices = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        var keep = new Button { Text = "Beschikbaar blijven", AutoSize = true, DialogResult = DialogResult.Yes };
+        var quit = new Button { Text = "Cliënt afsluiten", AutoSize = true, DialogResult = DialogResult.No };
+        choices.Controls.AddRange([keep, quit]);
+        panel.Controls.Add(choices);
+        dialog.Controls.Add(panel);
+        return dialog.ShowDialog(this);
     }
 
     private static string FormatNumber(string number) => PasswordKey.IsNumber(number)
