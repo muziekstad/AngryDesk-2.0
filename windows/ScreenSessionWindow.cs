@@ -15,7 +15,7 @@ internal sealed class ScreenSessionWindow : Form
     private readonly TextBox invite = new() { Dock = DockStyle.Top, PlaceholderText = "8-cijferige internetcode", AccessibleName = "Tijdelijke uitnodiging", MaxLength = 9 };
     private readonly PictureBox screen = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom };
     private readonly Label status = new() { Dock = DockStyle.Bottom, AutoSize = true };
-    private readonly Button host = new() { Text = "Delen aanvragen", AutoSize = true };
+    private readonly Button host = new() { Text = "Nieuwe code", AutoSize = true };
     private readonly Button join = new() { Text = "Meekijken", AutoSize = true };
     private readonly Button stop = new() { Text = "Stoppen", AutoSize = true, Enabled = false };
     private readonly ComboBox displays = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
@@ -70,6 +70,8 @@ internal sealed class ScreenSessionWindow : Form
             invite.Text = initialCode;
             Shown += async (_, _) => await RunAsync(ViewAsync);
         }
+        else if (AppRole.CanHost)
+            Shown += async (_, _) => await RunAsync(ShareAsync);
         else if (AppRole.CanView)
             Shown += (_, _) => invite.Focus();
         host.Click += async (_, _) => await RunAsync(ShareAsync);
