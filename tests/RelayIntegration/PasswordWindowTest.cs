@@ -5,7 +5,7 @@ using AngryDesk;
 
 internal static class PasswordWindowTest
 {
-    internal static Task RunAsync(InternetRelay relay, bool migrate = false)
+    internal static Task RunAsync(InternetRelay relay, bool migrate = false, bool request = false)
     {
         var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
@@ -27,7 +27,9 @@ internal static class PasswordWindowTest
                     try
                     {
                         host.Show();
-                        if (migrate)
+                        if (request)
+                            Button(host, "Verbindingsverzoeken ontvangen").PerformClick();
+                        else if (migrate)
                         {
                             var activate = await WaitFor(() => Descendants(host).OfType<Button>().FirstOrDefault(b => b.Visible && b.Text == "Bediening activeren"));
                             if (profileStore.Load()?.Access != SessionAccess.View) throw new Exception("Existing grant changed before local activation.");
@@ -43,7 +45,7 @@ internal static class PasswordWindowTest
                             foreach (var field in fields) field.Text = secret;
                             Button(setup, "Opslaan en bediening toestaan").PerformClick();
                         }
-                        await WaitFor(() => Descendants(host).OfType<Label>().FirstOrDefault(l => l.Text.StartsWith("Beschikbaar via")));
+                        await WaitFor(() => Descendants(host).OfType<Label>().FirstOrDefault(l => l.Text.StartsWith(request ? "Beschikbaar voor verbindingsverzoeken" : "Beschikbaar via")));
                         async Task<(ScreenSessionWindow session, RemoteScreenView view)> Connect()
                         {
                             helper.Activate();
@@ -56,16 +58,25 @@ internal static class PasswordWindowTest
                             Form prompt = await WaitFor(() => Open("AngryDesk – Verbinden"));
                             var entry = Descendants(prompt).OfType<TextBox>().Single();
                             if (!entry.UseSystemPasswordChar || entry.TextLength != 0) throw new Exception("Unexpected saved viewer credential.");
-                            entry.Text = secret;
-                            Button(prompt, "Verbinden").PerformClick();
+                            if (request) Button(prompt, "Verzoek sturen").PerformClick();
+                            else { entry.Text = secret; Button(prompt, "Verbinden").PerformClick(); }
                             var session = await WaitFor(() => Application.OpenForms.OfType<ScreenSessionWindow>().FirstOrDefault());
+                            if (request)
+                            {
+                                var approval = await WaitFor(() => Open("AngryDesk – Verbindingsverzoek"));
+                                string fingerprint = Descendants(approval).OfType<TextBox>().Single().Text;
+                                await WaitFor(() => Descendants(session).OfType<Label>().FirstOrDefault(l => l.Visible && l.Text.Contains(fingerprint)));
+                                if (fingerprint.Replace(" ", "").Length != 24 || Descendants(session).OfType<RemoteScreenView>().Any(v => v.Image is not null))
+                                    throw new Exception("Missing comparison or frame before local approval.");
+                                Button(approval, "Verbinding toestaan").PerformClick();
+                            }
                             var view = await WaitFor(() => Descendants(session).OfType<RemoteScreenView>()
                                 .FirstOrDefault(v => v.Visible && v.Image is { Width: > 100, Height: > 100 }));
                             return (session, view);
                         }
 
                         var (session, view) = await Connect();
-                        if (book.Read().Single().LastConnected < DateTimeOffset.UtcNow.AddMinutes(-2) || profileStore.Load()?.Access != SessionAccess.Control)
+                        if (book.Read().Single().LastConnected < DateTimeOffset.UtcNow.AddMinutes(-2) || (!request && profileStore.Load()?.Access != SessionAccess.Control) || (request && profileStore.Load() is not null))
                             throw new Exception("Expected the authorized control session to be recorded.");
                         await WaitFor(() => Open("AngryDesk – Pc wordt bediend"));
                         if (!view.TabStop) throw new Exception("Viewer input disabled despite the host's control grant.");
@@ -97,7 +108,7 @@ internal static class PasswordWindowTest
                         Button(Open("AngryDesk – Pc wordt bediend")!, "Sessie stoppen en pauzeren").PerformClick();
                         await WaitFor(() => host.Visible && view.Image is null ? host : null);
                         session.Close();
-                        Console.WriteLine($"PASS Windows forms ({(migrate ? "existing password locally activated" : "new password without mode selector")}): same saved PC, actual viewer click and typing, host Stop");
+                        Console.WriteLine($"PASS Windows forms ({(request ? "fixed ID and local approval, no password" : migrate ? "existing password locally activated" : "new password without mode selector")}): same saved PC, actual viewer click and typing, host Stop");
                         result.TrySetResult();
                     }
                     catch (Exception e) { result.TrySetException(e); }

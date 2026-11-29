@@ -7,6 +7,8 @@ namespace AngryDesk;
 
 internal enum SessionAccess { Deny, View, Control }
 
+internal sealed record RequestedDevice(string Number, Guid? ExpectedId);
+
 internal static class ScreenSession
 {
     internal const int MaxFrameBytes = 4 * 1024 * 1024;
@@ -17,11 +19,13 @@ internal static class ScreenSession
 
     internal static async Task ShareAsync(InternetRelay relay, string shortCode, Guid identity, Action registered,
         Func<bool, Task<SessionAccess>> requestConsent, Func<byte[]> captureFrame, CancellationToken cancellationToken,
-        Action<DesktopInput>? applyInput = null, PasswordKey? password = null, Action? paired = null)
+        Action<DesktopInput>? applyInput = null, PasswordKey? password = null, Action? paired = null,
+        Func<string, CancellationToken, Task<bool>>? approveRequest = null)
     {
         if (password is not null) password.VerifyPeer(identity);
-        await using Stream connection = password is null
-            ? await AcceptConnectionAsync(relay, shortCode, registered, cancellationToken)
+        await using Stream connection = approveRequest is not null
+            ? await relay.OfferRequestAsync(DeviceIdentity.DisplayNumber(identity), registered, cancellationToken)
+            : password is null ? await AcceptConnectionAsync(relay, shortCode, registered, cancellationToken)
             : await relay.OfferDeviceAsync(password, registered, cancellationToken);
         paired?.Invoke();
         using RSA key = RSA.Create(2048);
@@ -31,21 +35,35 @@ internal static class ScreenSession
         byte[] pfx = generated.Export(X509ContentType.Pfx);
         using var certificate = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.UserKeySet);
         CryptographicOperations.ZeroMemory(pfx);
-        byte[] token = password?.SessionProof() ?? Invitation.SessionToken(shortCode);
         byte[] pin = SessionTransport.Fingerprint(certificate);
 
         using var handshakeDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         handshakeDeadline.CancelAfter(TimeSpan.FromSeconds(25));
-        if (password is null)
+        if (approveRequest is not null) await connection.WriteAsync(pin, handshakeDeadline.Token);
+        else if (password is null)
             await Invitation.AuthenticateAsync(connection, shortCode, pin, handshakeDeadline.Token);
         else
             await Invitation.AuthenticateSecretAsync(connection, password.PakeSecret(), pin, handshakeDeadline.Token);
         await using var stream = await SessionTransport.OpenHostAsync(connection, certificate, handshakeDeadline.Token,
             offerControl: applyInput is not null);
-        byte[] proof = new byte[TokenBytes];
-        await stream.ReadExactlyAsync(proof, handshakeDeadline.Token);
-        if (!CryptographicOperations.FixedTimeEquals(proof, token))
-            throw new IOException("De uitnodiging klopt niet.");
+        if (approveRequest is not null)
+        {
+            // The helper has completed the peer TLS handshake before either end shows the comparison.
+            byte[] ready = new byte[1];
+            await stream.ReadExactlyAsync(ready, handshakeDeadline.Token);
+            if (ready[0] != 1) throw new IOException("Ongeldig verbindingsverzoek.");
+            using var decision = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            decision.CancelAfter(TimeSpan.FromSeconds(90));
+            if (!await approveRequest(ComparisonCode(pin), decision.Token)) return;
+            decision.Token.ThrowIfCancellationRequested();
+        }
+        else
+        {
+            byte[] proof = new byte[TokenBytes];
+            await stream.ReadExactlyAsync(proof, handshakeDeadline.Token);
+            if (!CryptographicOperations.FixedTimeEquals(proof, password?.SessionProof() ?? Invitation.SessionToken(shortCode)))
+                throw new IOException("De uitnodiging klopt niet.");
+        }
 
         bool negotiated = applyInput is not null && stream.NegotiatedApplicationProtocol == SessionTransport.ControlProtocol;
         SessionAccess access = await requestConsent(negotiated);
@@ -76,23 +94,39 @@ internal static class ScreenSession
 
     internal static async Task ViewAsync(InternetRelay relay, string code, Action waitingForConsent,
         Action<Guid, bool> acceptedIdentity, Action<byte[]> receiveFrame, CancellationToken cancellationToken,
-        ChannelReader<DesktopInput>? input = null, PasswordKey? password = null)
+        ChannelReader<DesktopInput>? input = null, PasswordKey? password = null,
+        RequestedDevice? requested = null, Action<string>? compare = null)
     {
-        if (password is null && !Invitation.IsCode(code))
+        if (requested is not null && compare is null) throw new ArgumentException("De controlecode moet zichtbaar zijn.");
+        if (requested is null && password is null && !Invitation.IsCode(code))
             throw new ArgumentException("Vul de 8-cijferige internetcode in.");
 
         using var connectDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         connectDeadline.CancelAfter(TimeSpan.FromSeconds(25));
-        await using Stream connection = password is null ? await relay.JoinByCodeAsync(code, connectDeadline.Token)
+        await using Stream connection = requested is not null ? await relay.JoinRequestAsync(requested.Number, connectDeadline.Token)
+            : password is null ? await relay.JoinByCodeAsync(code, connectDeadline.Token)
             : await relay.JoinDeviceAsync(password, connectDeadline.Token);
-        byte[] pin = password is null ? await Invitation.AuthenticateAsync(connection, code, null, connectDeadline.Token)
+        byte[] pin;
+        if (requested is not null)
+        {
+            pin = new byte[SHA256.HashSizeInBytes];
+            await connection.ReadExactlyAsync(pin, connectDeadline.Token);
+        }
+        else pin = password is null ? await Invitation.AuthenticateAsync(connection, code, null, connectDeadline.Token)
             : await Invitation.AuthenticateSecretAsync(connection, password.PakeSecret(), null, connectDeadline.Token);
         await using var stream = await SessionTransport.OpenClientAsync(connection, pin, connectDeadline.Token,
             offerControl: input is not null);
-        await stream.WriteAsync(password?.SessionProof() ?? Invitation.SessionToken(code), connectDeadline.Token);
+        if (requested is not null)
+        {
+            await stream.WriteAsync(new byte[] { 1 }, connectDeadline.Token);
+            compare!(ComparisonCode(pin));
+        }
+        else await stream.WriteAsync(password?.SessionProof() ?? Invitation.SessionToken(code), connectDeadline.Token);
         waitingForConsent();
         byte[] accepted = new byte[1];
-        await stream.ReadExactlyAsync(accepted, cancellationToken);
+        using var approvalDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (requested is not null) approvalDeadline.CancelAfter(TimeSpan.FromSeconds(95));
+        await stream.ReadExactlyAsync(accepted, approvalDeadline.Token);
         bool control = accepted[0] == SessionAcceptedWithControl && input is not null &&
             stream.NegotiatedApplicationProtocol == SessionTransport.ControlProtocol;
         if (!control && accepted[0] is not (1 or SessionAcceptedWithIdentity))
@@ -108,6 +142,9 @@ internal static class ScreenSession
                 throw new IOException("De host stuurde een ongeldige apparaat-ID.");
         }
 
+        if (requested is not null && (remoteId == Guid.Empty || DeviceIdentity.DisplayNumber(remoteId) != requested.Number ||
+            (requested.ExpectedId is Guid saved && saved != remoteId)))
+            throw new IOException("De delende computer komt niet overeen met het gekozen apparaat.");
         password?.VerifyPeer(remoteId);
         acceptedIdentity(remoteId, control);
         if (control)
@@ -122,6 +159,9 @@ internal static class ScreenSession
                 receiveFrame(await ReadFrameAsync(stream, length, ct));
         }
     }
+
+    private static string ComparisonCode(byte[] peerFingerprint) =>
+        string.Join(" ", Convert.ToHexString(peerFingerprint.AsSpan(0, 12)).Chunk(4).Select(group => new string(group)));
 
     private static async Task RunDuplexAsync(Func<CancellationToken, Task> receive, Func<CancellationToken, Task> send,
         CancellationToken token)

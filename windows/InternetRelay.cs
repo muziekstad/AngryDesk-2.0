@@ -39,6 +39,15 @@ internal sealed class InternetRelay
     internal Task<Stream> JoinDeviceAsync(PasswordKey key, CancellationToken token) =>
         PairAsync(4, key.Locator(), null, token);
 
+    private static byte[] RequestLocator(string number) => PasswordKey.IsNumber(number)
+        ? System.Text.Encoding.ASCII.GetBytes("AngryDesk attended request v1/" + number)
+        : throw new ArgumentException("Ongeldig pc-nummer.");
+
+    internal Task<Stream> OfferRequestAsync(string number, Action ready, CancellationToken token) =>
+        PairAsync(3, RequestLocator(number), ready, token);
+    internal Task<Stream> JoinRequestAsync(string number, CancellationToken token) =>
+        PairAsync(4, RequestLocator(number), null, token);
+
     private async Task<Stream> PairAsync(byte command, byte[] token, Action? registered,
         CancellationToken cancellationToken)
     {

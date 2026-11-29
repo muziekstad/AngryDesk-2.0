@@ -37,11 +37,54 @@ await DesktopRoundTrip.RunAsync(relay);
 await DesktopRoundTrip.RunAsync(relay, withPassword: true);
 await PasswordWindowTest.RunAsync(relay);
 await PasswordWindowTest.RunAsync(relay, migrate: true);
+await PasswordWindowTest.RunAsync(relay, request: true);
+await TestRefusedRequestAsync(relay);
+TestMachineIdentity();
 await TestPasswordAsync(relay);
 await TestFrameBoundariesAsync();
 await TestWrongCodeAsync(relay);
 await TestConsentAsync(relay, marker, allow: false);
 await TestConsentAsync(relay, marker, allow: true);
+
+static void TestMachineIdentity()
+{
+    string root = Directory.CreateTempSubdirectory().FullName;
+    try
+    {
+        string shared = Path.Combine(root, "machine-one");
+        string oldUser = Path.Combine(root, "user-one"), otherUser = Path.Combine(root, "user-two");
+        string original = DeviceIdentity.LoadOrCreate(oldUser);
+        Require(DeviceIdentity.LoadForMachine(shared, oldUser) == original, "Upgrade lost the original ID.");
+        Require(DeviceIdentity.LoadForMachine(shared, otherUser) == original, "Windows profiles got different IDs.");
+        string[] ids = new string[8];
+        Parallel.For(0, ids.Length, i => ids[i] = DeviceIdentity.LoadForMachine(Path.Combine(root, "machine-two"), Path.Combine(root, "account" + i)));
+        Require(ids.Distinct().Count() == 1 && ids[0] != original, "Concurrent creation or machine separation failed.");
+        Console.WriteLine("PASS persistent machine identity, profile migration, second profile, separate machine directory and concurrent first start");
+    }
+    finally { Directory.Delete(root, recursive: true); }
+}
+
+static async Task TestRefusedRequestAsync(InternetRelay relay)
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+    var id = Guid.NewGuid();
+    string number = DeviceIdentity.DisplayNumber(id);
+    var ready = Signal();
+    var hostCode = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var viewerCode = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var consent = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    Task host = ScreenSession.ShareAsync(relay, number, id, ready.SetResult, _ => throw Unexpected(),
+        () => throw Unexpected(), timeout.Token, _ => throw Unexpected(), approveRequest: (fingerprint, ct) =>
+        { hostCode.SetResult(fingerprint); return consent.Task.WaitAsync(ct); });
+    await ReadyOrFailureAsync(ready.Task, host, timeout.Token);
+    Task viewer = ScreenSession.ViewAsync(relay, number, () => { }, (_, _) => throw Unexpected(), _ => throw Unexpected(),
+        timeout.Token, requested: new RequestedDevice(number, id), compare: viewerCode.SetResult);
+    Require(await hostCode.Task.WaitAsync(timeout.Token) == await viewerCode.Task.WaitAsync(timeout.Token), "Comparison failed.");
+    consent.SetResult(false);
+    await host.WaitAsync(timeout.Token);
+    await AuthFailureAsync(viewer).WaitAsync(timeout.Token);
+    Console.WriteLine("PASS fixed ID request refused with no identity, frame or input");
+}
 
 static async Task TestPasswordAsync(InternetRelay relay)
 {

@@ -12,24 +12,26 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
     private CancellationTokenSource? cancellation;
     private Task running = Task.CompletedTask;
     internal bool Enabled => cancellation is not null;
+    internal bool AcceptingRequests { get; private set; }
 
-    internal Task SetAsync(PasswordProfile? profile)
+    internal Task SetAsync(PasswordProfile? profile, bool requests = false)
     {
         if (profile is not null && profile.Access != SessionAccess.Control)
             throw new InvalidOperationException("Activeer bediening op de gedeelde pc om deze beschikbaar te maken.");
         cancellation?.Cancel();
-        var next = profile is null ? null : new CancellationTokenSource();
+        AcceptingRequests = requests;
+        var next = profile is null && !requests ? null : new CancellationTokenSource();
         cancellation = next;
         Task previous = running;
         running = ChangeAsync(previous, next, profile);
-        return profile is null ? running : Task.CompletedTask;
+        return next is null ? running : Task.CompletedTask;
     }
 
     private async Task ChangeAsync(Task previous, CancellationTokenSource? next, PasswordProfile? profile)
     {
         await Task.Yield();
         await previous;
-        if (next is null || profile is null) return;
+        if (next is null) return;
         using (next)
         {
             try { await ListenAsync(profile, next.Token); }
@@ -39,7 +41,7 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
         }
     }
 
-    private async Task ListenAsync(PasswordProfile profile, CancellationToken token)
+    private async Task ListenAsync(PasswordProfile? profile, CancellationToken token)
     {
         int failures = 0;
         while (!token.IsCancellationRequested)
@@ -58,11 +60,11 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
             });
             try
             {
-                status("Wachtwoordtoegang wordt aangemeld…");
-                await ScreenSession.ShareAsync(relay, profile.Key.Number, identity, () =>
+                status("Pc wordt aangemeld…");
+                await ScreenSession.ShareAsync(relay, DeviceIdentity.DisplayNumber(identity), identity, () =>
                 {
                     registered = true;
-                    status("Beschikbaar via pc-nummer en wachtwoord · Bediening toegestaan.");
+                    status(profile is null ? "Beschikbaar voor verbindingsverzoeken. Jij beslist bij elk verzoek." : "Beschikbaar via pc-nummer en wachtwoord · Bediening toegestaan.");
                 }, supportsControl =>
                 {
                     token.ThrowIfCancellationRequested();
@@ -86,7 +88,8 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
                     indicator.Show();
                     return Task.FromResult(SessionAccess.Control);
                 }, () => ScreenSessionWindow.CaptureScreen(Bounds(), 1600, 72), token,
-                    desktop.Apply, profile.Key, () => paired = true);
+                    desktop.Apply, profile?.Key, () => paired = true,
+                    profile is null ? (code, ct) => ConnectionApproval.AskAsync(owner, code, ct) : null);
             }
             catch (Exception ex) when (ex is IOException or WebSocketException or CryptoException or CryptographicException
                 or AuthenticationException or OperationCanceledException or Win32Exception or InvalidOperationException)
@@ -108,7 +111,7 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
                 if (registered && !paired && token.IsCancellationRequested)
                 {
                     using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                    try { using Stream discarded = await relay.JoinDeviceAsync(profile.Key, cleanup.Token); }
+                    try { using Stream discarded = profile is null ? await relay.JoinRequestAsync(DeviceIdentity.DisplayNumber(identity), cleanup.Token) : await relay.JoinDeviceAsync(profile.Key, cleanup.Token); }
                     catch (Exception ex) when (ex is IOException or WebSocketException or OperationCanceledException) { }
                 }
             }
@@ -119,6 +122,6 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
     private void Pause()
     {
         _ = SetAsync(null);
-        status("Gepauzeerd. Kies ‘Beschikbaar maken’ om weer verbindingen toe te staan.");
+        status("Gepauzeerd. Kies op Cliënt opnieuw hoe je verbinding wilt toestaan.");
     }
 }

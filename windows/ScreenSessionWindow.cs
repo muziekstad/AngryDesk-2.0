@@ -9,6 +9,7 @@ internal sealed class ScreenSessionWindow : Form
     private readonly Guid? localId;
     private readonly InternetRelay relay;
     private readonly PasswordKey? password;
+    private readonly RequestedDevice? requested;
     private readonly Action<Guid> recordConnection;
     private readonly TextBox invite = new() { Dock = DockStyle.Top, PlaceholderText = "8-cijferige internetcode", AccessibleName = "Tijdelijke uitnodiging", MaxLength = 9 };
     private readonly RemoteScreenView screen = new();
@@ -30,12 +31,13 @@ internal sealed class ScreenSessionWindow : Form
     };
     private CancellationTokenSource? session;
 
-    public ScreenSessionWindow(string? deviceId, Action<Guid> recordConnection, string? initialCode = null, PasswordKey? password = null, InternetRelay? relay = null)
+    public ScreenSessionWindow(string? deviceId, Action<Guid> recordConnection, string? initialCode = null, PasswordKey? password = null, InternetRelay? relay = null, RequestedDevice? requested = null)
     {
         this.relay = relay ?? InternetRelay.Default;
         localId = Guid.TryParse(deviceId, out Guid parsed) && parsed != Guid.Empty ? parsed : null;
         this.recordConnection = recordConnection;
         this.password = password;
+        this.requested = requested;
         Text = "AngryDesk – Schermsessie";
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = AppRole.CanView ? new Size(840, 580) : new Size(760, 140);
@@ -70,7 +72,7 @@ internal sealed class ScreenSessionWindow : Form
         buttons.Controls.Add(copyInvite);
         var heading = new Label
         {
-            Text = password is not null ? "Pc-nummer" : AppRole.CanView ? "Uitnodiging van de delende pc" : "Deel je scherm",
+            Text = password is not null || requested is not null ? "Pc-nummer" : AppRole.CanView ? "Uitnodiging van de delende pc" : "Deel je scherm",
             Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 8, 0, 5)
         };
         sessionPanel.Controls.AddRange([screen, sessionNotice, status, buttons, invite, heading]);
@@ -78,9 +80,9 @@ internal sealed class ScreenSessionWindow : Form
         stopSharing.Click += (_, _) => session?.Cancel();
         if (initialCode is not null || password is not null)
         {
-            invite.MaxLength = password is null ? 9 : 16;
+            invite.MaxLength = password is null && requested is null ? 9 : 16;
             invite.Text = password?.Number ?? initialCode;
-            invite.ReadOnly = password is not null;
+            invite.ReadOnly = password is not null || requested is not null;
             Shown += async (_, _) => await RunAsync(ViewAsync);
         }
         else if (AppRole.CanHost)
@@ -131,7 +133,7 @@ internal sealed class ScreenSessionWindow : Form
             RestoreSessionWindow();
             host.Enabled = join.Enabled = displays.Enabled = quality.Enabled = true;
             stop.Enabled = false;
-            if (password is not null) { join.Enabled = false; invite.Text = password.Number; }
+            if (password is not null || requested is not null) { join.Enabled = false; invite.Text = password?.Number ?? requested!.Number; }
             if (AppRole.CanView)
             {
                 screen.Visible = false;
@@ -142,7 +144,7 @@ internal sealed class ScreenSessionWindow : Form
             var previous = screen.Image;
             screen.Image = null;
             previous?.Dispose();
-            if (password is null) invite.Clear();
+            if (password is null && requested is null) invite.Clear();
         }
     }
 
@@ -258,8 +260,15 @@ internal sealed class ScreenSessionWindow : Form
                     remoteId = id;
                     accepted = true;
                     invite.Clear();
+                    sessionNotice.Visible = false;
+                    screen.Visible = true;
                     status.Text = "Toestemming ontvangen. Wachten op het eerste beeld…";
-                }, ReceiveFrame, cancellationToken, inputs.Reader, password);
+                }, ReceiveFrame, cancellationToken, inputs.Reader, password, requested, comparison =>
+                {
+                    screen.Visible = false;
+                    sessionNotice.Text = "Geef deze controlecode door aan de eigenaar van de pc." + Environment.NewLine + comparison;
+                    sessionNotice.Visible = true;
+                });
         }
         catch (Org.BouncyCastle.Crypto.CryptoException error) when (password is not null)
         {
@@ -269,6 +278,8 @@ internal sealed class ScreenSessionWindow : Form
             error is IOException { InnerException: System.Net.WebSockets.WebSocketException })
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (requested is not null && !accepted)
+                throw new IOException("Het verzoek is niet aangenomen. Laat de eigenaar op Cliënt ‘Verbindingsverzoeken ontvangen’ kiezen en stuur een nieuw verzoek.", error);
             string reason = (accepted, firstFrame, error) switch
             {
                 (false, _, _) when password is not null => "Aanmelding mislukt. Controleer het wachtwoord en of Cliënt beschikbaar is.",
