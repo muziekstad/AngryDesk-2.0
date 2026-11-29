@@ -1,0 +1,23 @@
+name: Verify published AngryDesk desktop icons
+on:
+  push:
+    branches: [test/published-icons-223]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shell:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    strategy:
+      matrix:
+        order: [Hoofd-first, Client-first]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install the published binaries and inspect their actual Windows shell icons
+        shell: pwsh
+        run: ./tests/installer/Test-PublishedDesktopIcons.ps1 -Order '${{ matrix.order }}'
