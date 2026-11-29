@@ -21,14 +21,16 @@ internal static class SessionTransportTest
         using var certificate = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.UserKeySet);
         CryptographicOperations.ZeroMemory(pfx);
         byte[] pin = SessionTransport.Fingerprint(certificate);
-        if (!await CheckAsync(certificate, pin, expectSuccess: true, cancellation.Token))
+        if (!await CheckAsync(certificate, pin, SslProtocols.Tls13, expectSuccess: true, cancellation.Token) ||
+            !await CheckAsync(certificate, pin, SslProtocols.Tls12, expectSuccess: true, cancellation.Token))
             return false;
 
         pin[0] ^= 1;
-        return await CheckAsync(certificate, pin, expectSuccess: false, cancellation.Token);
+        return await CheckAsync(certificate, pin, SslProtocols.Tls13, expectSuccess: false, cancellation.Token) &&
+            await CheckAsync(certificate, pin, SslProtocols.Tls12, expectSuccess: false, cancellation.Token);
     }
 
-    private static async Task<bool> CheckAsync(X509Certificate2 certificate, byte[] pin, bool expectSuccess,
+    private static async Task<bool> CheckAsync(X509Certificate2 certificate, byte[] pin, SslProtocols protocol, bool expectSuccess,
         CancellationToken cancellationToken)
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -38,7 +40,7 @@ internal static class SessionTransportTest
         using TcpClient server = await listener.AcceptTcpClientAsync(cancellationToken);
 
         Task<System.Net.Security.SslStream> host = SessionTransport.OpenHostAsync(
-            server.GetStream(), certificate, cancellationToken);
+            server.GetStream(), certificate, cancellationToken, protocol);
         System.Net.Security.SslStream viewer;
         try
         {
@@ -57,7 +59,7 @@ internal static class SessionTransportTest
 
         await using var authenticatedViewer = viewer;
         await using var peer = await host;
-        if (!expectSuccess || viewer.SslProtocol != SslProtocols.Tls13)
+        if (!expectSuccess || viewer.SslProtocol != protocol)
             return false;
 
         byte[] message = "AngryDesk"u8.ToArray();
