@@ -70,6 +70,9 @@ internal static class DesktopRoundTrip
         }, relay);
         var previousPointer = Cursor.Position;
         int phase = 0, frames = 0;
+        var shortcut = new List<DesktopInput>();
+        var receivedShortcut = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool observingShortcut = false;
         bool consent = false, granted = false;
         Task host;
         if (withPassword)
@@ -84,6 +87,13 @@ internal static class DesktopRoundTrip
             return Task.FromResult(SessionAccess.Control);
         }, () => ScreenSessionWindow.CaptureScreen(desktop, Math.Min(1280, desktop.Width), 85), hostStop.Token, input =>
         {
+            if (observingShortcut)
+            {
+                // Inspect the authenticated command without minimizing both roles on this shared CI desktop.
+                shortcut.Add(input);
+                if (shortcut.Count == 5) receivedShortcut.TrySetResult();
+                return;
+            }
             if (!consent) throw new Exception("Input before consent.");
             if ((input.Action is InputAction.KeyDown or InputAction.KeyUp) && (!field.Focused || !form.ContainsFocus))
                 throw new Exception("Input test's own text field did not acquire focus.");
@@ -126,6 +136,17 @@ internal static class DesktopRoundTrip
             Task first = await Task.WhenAny(changed.Task, host, view).WaitAsync(deadline.Token);
             await first;
             if (first != changed.Task) throw new Exception("Session closed before the viewer received the changed desktop.");
+            if (!withPassword)
+            {
+                observingShortcut = true;
+                viewer.ShowRemoteDesktop();
+                await receivedShortcut.Task.WaitAsync(deadline.Token);
+                DesktopInput[] expected = [new(InputAction.ReleaseAll), new(InputAction.KeyDown, Value: (short)Keys.LWin),
+                    new(InputAction.KeyDown, Value: (short)Keys.D), new(InputAction.KeyUp, Value: (short)Keys.D),
+                    new(InputAction.KeyUp, Value: (short)Keys.LWin)];
+                if (!shortcut.SequenceEqual(expected)) throw new Exception("Incorrect remote Show Desktop command.");
+                Console.WriteLine("PASS remote Show Desktop key sequence received inside the control session");
+            }
             Console.WriteLine($"PASS {(withPassword ? "saved PC + password" : "one-time invitation")}, real Windows desktop capture, viewer click, host text entry, changed JPEG rendered ({frames} frames)");
         }
         catch (OperationCanceledException ex) when (deadline.IsCancellationRequested)

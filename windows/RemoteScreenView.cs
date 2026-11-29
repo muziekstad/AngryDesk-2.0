@@ -39,6 +39,16 @@ internal sealed class RemoteScreenView : PictureBox
         Focus();
     }
 
+    internal void ShowRemoteDesktop()
+    {
+        if (writer is null) return;
+        Queue(new DesktopInput(InputAction.ReleaseAll));
+        Queue(new DesktopInput(InputAction.KeyDown, Value: (short)Keys.LWin));
+        Queue(new DesktopInput(InputAction.KeyDown, Value: (short)Keys.D));
+        Queue(new DesktopInput(InputAction.KeyUp, Value: (short)Keys.D));
+        Queue(new DesktopInput(InputAction.KeyUp, Value: (short)Keys.LWin));
+    }
+
     internal void DisableInput()
     {
         writer = null;

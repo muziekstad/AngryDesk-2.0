@@ -21,10 +21,12 @@ internal sealed partial class ScreenSessionWindow
         connectionFields = fields;
         screen.BackColor = Color.Black;
         KeyPreview = true;
+        var desktop = new Button { Text = "Bureaublad tonen", AutoSize = true, TabStop = false };
+        desktop.Click += (_, _) => { screen.ShowRemoteDesktop(); screen.Focus(); };
         var end = new Button { Text = "Sessie stoppen", AutoSize = true, TabStop = false };
         end.Click += (_, _) => session?.Cancel();
         changeView.Click += (_, _) => ToggleViewerMode();
-        viewerToolbar.Controls.AddRange([changeView, end]);
+        viewerToolbar.Controls.AddRange([desktop, changeView, end]);
         sessionPanel.Controls.Add(viewerToolbar);
         viewerToolbar.BringToFront();
         sessionPanel.SizeChanged += (_, _) => PositionToolbar();
@@ -38,8 +40,8 @@ internal sealed partial class ScreenSessionWindow
         {
             if (viewerToolbar.RectangleToScreen(viewerToolbar.ClientRectangle).Contains(Cursor.Position)) return;
             autoHide.Stop();
-            viewerToolbar.Visible = false;
             if (viewerToolbar.ContainsFocus) screen.Focus();
+            viewerToolbar.Visible = false;
         };
         Disposed += (_, _) => autoHide.Dispose();
     }
