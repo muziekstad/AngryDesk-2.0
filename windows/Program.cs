@@ -112,6 +112,7 @@ internal sealed class MainWindow : Form
     private static readonly Color Ink = Color.FromArgb(250, 248, 249);
     private static readonly Color Accent = Color.FromArgb(255, 110, 116);
     private readonly AddressBook book;
+    private readonly InternetRelay relay;
     private readonly PasswordReceiver? receiver;
     private readonly PasswordStore? passwordStore;
     private bool closing, drained;
@@ -129,9 +130,10 @@ internal sealed class MainWindow : Form
     };
     private readonly Label status = new() { AutoSize = true, MaximumSize = new Size(540, 0) };
 
-    public MainWindow(AddressBook book, string? deviceId)
+    public MainWindow(AddressBook book, string? deviceId, InternetRelay relay)
     {
         this.book = book;
+        this.relay = relay;
         Text = $"AngryDesk {AppRole.DisplayName} {typeof(MainWindow).Assembly.GetName().Version!.ToString(3)}";
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(880, 560);
@@ -203,7 +205,7 @@ internal sealed class MainWindow : Form
             if (deviceNumber is not null)
             {
                 passwordStore = new PasswordStore(book.DirectoryName, deviceNumber);
-                receiver = new PasswordReceiver(this, device, message => availability.Text = message, InternetRelay.Default);
+                receiver = new PasswordReceiver(this, device, message => availability.Text = message, relay);
                 session.Controls.Add(ActionButton("Wachtwoord instellen / wijzigen", () =>
                 {
                     var profile = PasswordDialog.Ask(this, deviceNumber, setup: true);
@@ -257,7 +259,7 @@ internal sealed class MainWindow : Form
                 if (receiver is not null) await receiver.SetAsync(null);
                 if (closing || IsDisposed) return;
                 using var window = new ScreenSessionWindow(deviceId,
-                    remoteId => book.RecordConnection(remoteId, DateTimeOffset.UtcNow));
+                    remoteId => book.RecordConnection(remoteId, DateTimeOffset.UtcNow), relay: relay);
                 // Leave the shared desktop free of the main window. The session keeps its own taskbar button.
                 Hide();
                 try { window.ShowDialog(this); }
@@ -380,7 +382,7 @@ internal sealed class MainWindow : Form
         }
         else if (!Invitation.IsCode(address) || savedId is not null)
             throw new ArgumentException("Vul het vaste pc-nummer van 12 cijfers of de eenmalige code van 8 cijfers in.");
-        using var window = new ScreenSessionWindow(localId, id => book.RecordConnection(id, DateTimeOffset.UtcNow), address, key);
+        using var window = new ScreenSessionWindow(localId, id => book.RecordConnection(id, DateTimeOffset.UtcNow), address, key, relay);
         window.ShowDialog(this);
         Reload();
     }
@@ -521,6 +523,6 @@ internal static class Program
             deviceId = null;
         }
 
-        Application.Run(new MainWindow(new AddressBook(Path.Combine(directory, "address-book.json")), deviceId));
+        Application.Run(new MainWindow(new AddressBook(Path.Combine(directory, "address-book.json")), deviceId, InternetRelay.Default));
     }
 }

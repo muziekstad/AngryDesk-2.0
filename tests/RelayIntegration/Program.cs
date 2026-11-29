@@ -35,6 +35,7 @@ using var trustedInvoker = new HttpMessageInvoker(http);
 var relay = InternetRelay.ForLoopback(endpoint, trustedInvoker);
 await DesktopRoundTrip.RunAsync(relay);
 await DesktopRoundTrip.RunAsync(relay, withPassword: true);
+await PasswordWindowTest.RunAsync(relay);
 await TestPasswordAsync(relay);
 await TestFrameBoundariesAsync();
 await TestWrongCodeAsync(relay);

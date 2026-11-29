@@ -7,6 +7,7 @@ namespace AngryDesk;
 internal sealed class ScreenSessionWindow : Form
 {
     private readonly Guid? localId;
+    private readonly InternetRelay relay;
     private readonly PasswordKey? password;
     private readonly Action<Guid> recordConnection;
     private readonly TextBox invite = new() { Dock = DockStyle.Top, PlaceholderText = "8-cijferige internetcode", AccessibleName = "Tijdelijke uitnodiging", MaxLength = 9 };
@@ -29,8 +30,9 @@ internal sealed class ScreenSessionWindow : Form
     };
     private CancellationTokenSource? session;
 
-    public ScreenSessionWindow(string? deviceId, Action<Guid> recordConnection, string? initialCode = null, PasswordKey? password = null)
+    public ScreenSessionWindow(string? deviceId, Action<Guid> recordConnection, string? initialCode = null, PasswordKey? password = null, InternetRelay? relay = null)
     {
+        this.relay = relay ?? InternetRelay.Default;
         localId = Guid.TryParse(deviceId, out Guid parsed) && parsed != Guid.Empty ? parsed : null;
         this.recordConnection = recordConnection;
         this.password = password;
@@ -161,7 +163,7 @@ internal sealed class ScreenSessionWindow : Form
         using var desktopInput = new WindowsDesktopInput(DisplayBounds);
         string code = Invitation.CreateCode();
         status.Text = "Verbinding met de AngryDesk-relay wordt opgezet.";
-        await ScreenSession.ShareAsync(InternetRelay.Default, code, identity, () =>
+        await ScreenSession.ShareAsync(relay, code, identity, () =>
         {
             invite.Text = code[..4] + " " + code[4..];
             status.Text = "Deel de internetuitnodiging via een vertrouwd kanaal.";
@@ -248,7 +250,7 @@ internal sealed class ScreenSessionWindow : Form
         status.Text = "Verbinden met de delende pc…";
         try
         {
-            await ScreenSession.ViewAsync(InternetRelay.Default, code,
+            await ScreenSession.ViewAsync(relay, code,
                 () => status.Text = password is null ? "Wachten op toestemming van de delende pc…" : "Wachtwoord geverifieerd. Verbinding opzetten…",
                 (id, control) =>
                 {
