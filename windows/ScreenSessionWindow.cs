@@ -23,7 +23,7 @@ internal sealed class ScreenSessionWindow : Form
     private readonly Screen[] availableScreens = Screen.AllScreens;
     private CancellationTokenSource? session;
 
-    public ScreenSessionWindow(string? deviceId, Action<Guid> recordConnection)
+    public ScreenSessionWindow(string? deviceId, Action<Guid> recordConnection, string? initialCode = null)
     {
         localId = Guid.TryParse(deviceId, out Guid parsed) && parsed != Guid.Empty ? parsed : null;
         this.recordConnection = recordConnection;
@@ -65,7 +65,12 @@ internal sealed class ScreenSessionWindow : Form
             Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 8, 0, 5)
         };
         Controls.AddRange([screen, status, buttons, invite, heading]);
-        if (AppRole.CanView)
+        if (initialCode is not null)
+        {
+            invite.Text = initialCode;
+            Shown += async (_, _) => await RunAsync(ViewAsync);
+        }
+        else if (AppRole.CanView)
             Shown += (_, _) => invite.Focus();
         host.Click += async (_, _) => await RunAsync(ShareAsync);
         join.Click += async (_, _) => await RunAsync(ViewAsync);

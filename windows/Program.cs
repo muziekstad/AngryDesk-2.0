@@ -169,15 +169,35 @@ internal sealed class MainWindow : Form
         var copy = ActionButton("Kopieer apparaatnummer", () => Clipboard.SetText(deviceNumber!));
         copy.Enabled = deviceNumber is not null;
         session.Controls.Add(copy);
-        session.Controls.Add(Caption("Schermsessie", 16));
-        session.Controls.Add(Caption("Schermdeling via internet. De host geeft toestemming."));
-        session.Controls.Add(ActionButton("Schermsessie openen", () =>
+        session.Controls.Add(Caption(AppRole.CanView ? "Verbinden" : "Scherm delen", 16));
+        if (AppRole.CanView)
         {
-            using var window = new ScreenSessionWindow(deviceId, remoteId => book.RecordConnection(remoteId, DateTimeOffset.UtcNow));
-            window.ShowDialog(this);
-            if (AppRole.CanView)
+            var code = Input("8-cijferige code van Cliënt", 9);
+            code.AccessibleName = "8-cijferige verbindingscode";
+            session.Controls.Add(code);
+            var connect = ActionButton("Verbinden", () =>
+            {
+                string value = code.Text.Replace(" ", "").Replace("-", "");
+                if (!Invitation.IsCode(value))
+                    throw new ArgumentException("Vul de 8-cijferige code van Cliënt in.");
+
+                using var window = new ScreenSessionWindow(deviceId,
+                    remoteId => book.RecordConnection(remoteId, DateTimeOffset.UtcNow), value);
+                window.ShowDialog(this);
                 Reload();
-        }, primary: true));
+            }, primary: true);
+            session.Controls.Add(connect);
+            AcceptButton = connect;
+        }
+        if (AppRole.CanHost)
+        {
+            session.Controls.Add(ActionButton("Scherm delen", () =>
+            {
+                using var window = new ScreenSessionWindow(deviceId,
+                    remoteId => book.RecordConnection(remoteId, DateTimeOffset.UtcNow));
+                window.ShowDialog(this);
+            }, primary: true));
+        }
         session.Controls.Add(ActionButton("Videobellen", () =>
         {
             using var call = new VideoCallWindow();
