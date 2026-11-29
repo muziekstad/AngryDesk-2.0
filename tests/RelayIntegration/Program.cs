@@ -36,6 +36,7 @@ var relay = InternetRelay.ForLoopback(endpoint, trustedInvoker);
 await DesktopRoundTrip.RunAsync(relay);
 await DesktopRoundTrip.RunAsync(relay, withPassword: true);
 await PasswordWindowTest.RunAsync(relay);
+await PasswordWindowTest.RunAsync(relay, migrate: true);
 await TestPasswordAsync(relay);
 await TestFrameBoundariesAsync();
 await TestWrongCodeAsync(relay);

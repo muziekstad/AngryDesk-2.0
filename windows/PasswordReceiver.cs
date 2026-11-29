@@ -7,7 +7,7 @@ using Org.BouncyCastle.Crypto;
 namespace AngryDesk;
 
 // Owned by the interactive client form. All lifecycle changes run on its UI thread.
-internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string> status, InternetRelay relay, Action<Form>? editAccess = null)
+internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string> status, InternetRelay relay)
 {
     private CancellationTokenSource? cancellation;
     private Task running = Task.CompletedTask;
@@ -15,6 +15,8 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
 
     internal Task SetAsync(PasswordProfile? profile)
     {
+        if (profile is not null && profile.Access != SessionAccess.Control)
+            throw new InvalidOperationException("Activeer bediening op de gedeelde pc om deze beschikbaar te maken.");
         cancellation?.Cancel();
         var next = profile is null ? null : new CancellationTokenSource();
         cancellation = next;
@@ -60,19 +62,18 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
                 await ScreenSession.ShareAsync(relay, profile.Key.Number, identity, () =>
                 {
                     registered = true;
-                    status(profile.Access == SessionAccess.Control ? "Beschikbaar via pc-nummer en wachtwoord · Muis en toetsenbord toegestaan."
-                        : "Beschikbaar via pc-nummer en wachtwoord · Alleen meekijken.");
+                    status("Beschikbaar via pc-nummer en wachtwoord · Bediening toegestaan.");
                 }, supportsControl =>
                 {
                     token.ThrowIfCancellationRequested();
+                    if (!supportsControl) throw new IOException("Werk AngryDesk Hoofd bij om deze pc te bedienen.");
                     granted = true;
                     failures = 0;
-                    bool canControl = supportsControl && profile.Access == SessionAccess.Control;
                     indicator = new Form
                     {
-                        Text = canControl ? "AngryDesk – Pc wordt bediend" : "AngryDesk – Iemand kijkt mee",
+                        Text = "AngryDesk – Pc wordt bediend",
                         TopMost = true, StartPosition = FormStartPosition.Manual,
-                        FormBorderStyle = FormBorderStyle.FixedToolWindow, ClientSize = new Size(288, !canControl && editAccess is not null ? 78 : 42)
+                        FormBorderStyle = FormBorderStyle.FixedToolWindow, ClientSize = new Size(250, 42)
                     };
                     var area = display.WorkingArea;
                     indicator.Location = new Point(Math.Max(area.Left, area.Right - indicator.Width - 12), area.Top + 12);
@@ -80,18 +81,12 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
                     stop.Click += (_, _) => Pause();
                     indicator.FormClosing += (_, e) => { if (!token.IsCancellationRequested) { e.Cancel = true; Pause(); } };
                     indicator.Controls.Add(stop);
-                    if (!canControl && editAccess is not null)
-                    {
-                        var rights = new Button { Text = "Toegangsrechten", Dock = DockStyle.Top, Height = 34 };
-                        rights.Click += (_, _) => editAccess(indicator);
-                        indicator.Controls.Add(rights);
-                    }
                     restoreOwner = owner.Visible;
                     owner.Hide();
                     indicator.Show();
-                    return Task.FromResult(canControl ? SessionAccess.Control : SessionAccess.View);
+                    return Task.FromResult(SessionAccess.Control);
                 }, () => ScreenSessionWindow.CaptureScreen(Bounds(), 1600, 72), token,
-                    profile.Access == SessionAccess.Control ? desktop.Apply : null, profile.Key, () => paired = true);
+                    desktop.Apply, profile.Key, () => paired = true);
             }
             catch (Exception ex) when (ex is IOException or WebSocketException or CryptoException or CryptographicException
                 or AuthenticationException or OperationCanceledException or Win32Exception or InvalidOperationException)

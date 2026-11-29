@@ -205,43 +205,37 @@ internal sealed class MainWindow : Form
             if (deviceNumber is not null)
             {
                 passwordStore = new PasswordStore(book.DirectoryName, deviceNumber);
-                SessionAccess? savedAccess = null;
-                var rights = ActionButton("Toegangsrechten", () => EditAccess(this));
-                rights.Enabled = false;
-                receiver = new PasswordReceiver(this, device, message => availability.Text = message, relay,
-                    window => Run(() => EditAccess(window)));
-                void EditAccess(IWin32Window owner)
-                {
-                    var current = passwordStore.Load() ?? throw new InvalidOperationException("Stel eerst een wachtwoord in.");
-                    var selected = PasswordDialog.ChooseAccess(owner, current.Access);
-                    if (selected is null || selected == current.Access) return;
-                    var updated = current with { Access = selected.Value };
-                    passwordStore.Save(updated);
-                    savedAccess = updated.Access;
-                    if (receiver.Enabled) _ = receiver.SetAsync(updated);
-                }
+                receiver = new PasswordReceiver(this, device, message => availability.Text = message, relay);
+                var resume = ActionButton("Beschikbaar maken", null);
+                resume.Visible = false;
                 session.Controls.Add(ActionButton("Wachtwoord instellen / wijzigen", () =>
                 {
-                    var profile = PasswordDialog.Ask(this, deviceNumber, setup: true, currentAccess: savedAccess);
+                    var profile = PasswordDialog.Ask(this, deviceNumber, setup: true);
                     if (profile is null) return;
                     passwordStore.Save(profile);
-                    savedAccess = profile.Access;
-                    rights.Enabled = true;
+                    resume.Text = "Beschikbaar maken";
+                    resume.Visible = true;
                     _ = receiver.SetAsync(profile);
                 }, primary: true));
                 var accessButtons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-                accessButtons.Controls.Add(rights);
-                accessButtons.Controls.Add(ActionButton("Beschikbaar maken", () =>
+                resume.Click += (_, _) => Run(() =>
                 {
                     if (receiver.Enabled) return;
                     var profile = passwordStore.Load() ?? throw new InvalidOperationException("Stel eerst een wachtwoord in.");
+                    if (profile.Access != SessionAccess.Control)
+                    {
+                        // The previous grant allowed viewing only. This local click authorizes control.
+                        profile = profile with { Access = SessionAccess.Control };
+                        passwordStore.Save(profile);
+                        resume.Text = "Beschikbaar maken";
+                    }
                     _ = receiver.SetAsync(profile);
-                }));
+                });
+                accessButtons.Controls.Add(resume);
                 accessButtons.Controls.Add(ActionButton("Wachtwoordtoegang uitzetten", () =>
                 {
                     passwordStore.Remove();
-                    savedAccess = null;
-                    rights.Enabled = false;
+                    resume.Visible = false;
                     _ = receiver.SetAsync(null);
                     availability.Text = "Wachtwoordtoegang uitgeschakeld.";
                 }));
@@ -252,13 +246,14 @@ internal sealed class MainWindow : Form
                     try
                     {
                         var profile = passwordStore.Load();
-                        if (profile is not null)
+                        if (profile is null) { availability.Text = "Wachtwoordtoegang is uit."; return; }
+                        resume.Visible = true;
+                        if (profile.Access == SessionAccess.Control) _ = receiver.SetAsync(profile);
+                        else
                         {
-                            savedAccess = profile.Access;
-                            rights.Enabled = true;
-                            _ = receiver.SetAsync(profile);
+                            resume.Text = "Bediening activeren";
+                            availability.Text = "Je bestaande wachtwoord gaf alleen kijktoegang. Klik op ‘Bediening activeren’ om met dit wachtwoord ook muis en toetsenbord toe te staan.";
                         }
-                        else availability.Text = "Wachtwoordtoegang is uit.";
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
                     { availability.Text = "Wachtwoordtoegang is uit. Stel het wachtwoord opnieuw in."; }
@@ -472,7 +467,7 @@ internal sealed class MainWindow : Form
         details.Controls.Add(Caption("Toegang", 16));
         details.Controls.Add(Caption("Cliënt bepaalt of een eenmalige uitnodiging of een ingesteld wachtwoord toegang geeft."));
         details.Controls.Add(Caption("Verbinding", 16));
-        details.Controls.Add(Caption("Meekijken of bedienen via de versleutelde verbinding. De delende pc bepaalt de toegangsrechten."));
+        details.Controls.Add(Caption("Na toestemming kan de helper via de versleutelde verbinding klikken en typen."));
         settings.Controls.Add(details);
         settings.ShowDialog(this);
     }

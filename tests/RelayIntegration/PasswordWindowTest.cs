@@ -5,7 +5,7 @@ using AngryDesk;
 
 internal static class PasswordWindowTest
 {
-    internal static Task RunAsync(InternetRelay relay)
+    internal static Task RunAsync(InternetRelay relay, bool migrate = false)
     {
         var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
@@ -18,6 +18,8 @@ internal static class PasswordWindowTest
                 var book = new AddressBook(Path.Combine(folder, "viewer", "address-book.json"));
                 book.RecordConnection(hostId, DateTimeOffset.UtcNow.AddDays(-1));
                 book.Save(hostId.ToString(), "Werk-pc");
+                var profileStore = new PasswordStore(Path.Combine(folder, "host"), DeviceIdentity.DisplayNumber(hostId));
+                if (migrate) profileStore.Save(new PasswordProfile(PasswordKey.Derive(DeviceIdentity.DisplayNumber(hostId), secret), SessionAccess.View));
                 using var host = new MainWindow(new AddressBook(Path.Combine(folder, "host", "address-book.json")), hostId.ToString(), relay);
                 using var helper = new MainWindow(book, Guid.NewGuid().ToString(), relay);
                 helper.Shown += async (_, _) =>
@@ -25,15 +27,22 @@ internal static class PasswordWindowTest
                     try
                     {
                         host.Show();
-                        host.BeginInvoke(() => Button(host, "Wachtwoord instellen / wijzigen").PerformClick());
-                        Form setup = await WaitFor(() => Open("AngryDesk – Wachtwoord instellen"));
-                        var fields = Descendants(setup).OfType<TextBox>().ToArray();
-                        if (fields.Length != 2 || fields.Any(f => !f.UseSystemPasswordChar)) throw new Exception("Unmasked password setup.");
-                        foreach (var field in fields) field.Text = secret;
-                        Button(setup, "Opslaan en beschikbaar maken").PerformClick();
-                        if (setup.DialogResult == DialogResult.OK) throw new Exception("Access was granted before choosing a mode.");
-                        Descendants(setup).OfType<RadioButton>().Single(r => r.Text == "Alleen meekijken").Checked = true;
-                        Button(setup, "Opslaan en beschikbaar maken").PerformClick();
+                        if (migrate)
+                        {
+                            var activate = await WaitFor(() => Descendants(host).OfType<Button>().FirstOrDefault(b => b.Visible && b.Text == "Bediening activeren"));
+                            if (profileStore.Load()?.Access != SessionAccess.View) throw new Exception("Existing grant changed before local activation.");
+                            activate.PerformClick();
+                        }
+                        else
+                        {
+                            host.BeginInvoke(() => Button(host, "Wachtwoord instellen / wijzigen").PerformClick());
+                            Form setup = await WaitFor(() => Open("AngryDesk – Wachtwoord instellen"));
+                            var fields = Descendants(setup).OfType<TextBox>().ToArray();
+                            if (fields.Length != 2 || fields.Any(f => !f.UseSystemPasswordChar) || Descendants(setup).Any(c => c is RadioButton or CheckBox))
+                                throw new Exception("Expected masked setup without a mode selector.");
+                            foreach (var field in fields) field.Text = secret;
+                            Button(setup, "Opslaan en bediening toestaan").PerformClick();
+                        }
                         await WaitFor(() => Descendants(host).OfType<Label>().FirstOrDefault(l => l.Text.StartsWith("Beschikbaar via")));
                         async Task<(ScreenSessionWindow session, RemoteScreenView view)> Connect()
                         {
@@ -56,18 +65,8 @@ internal static class PasswordWindowTest
                         }
 
                         var (session, view) = await Connect();
-                        if (view.TabStop || book.Read().Single().LastConnected < DateTimeOffset.UtcNow.AddMinutes(-2))
-                            throw new Exception("Expected an authenticated view-only session.");
-                        var indicator = await WaitFor(() => Open("AngryDesk – Iemand kijkt mee"));
-                        indicator.BeginInvoke(() => Button(indicator, "Toegangsrechten").PerformClick());
-                        var rights = await WaitFor(() => Open("AngryDesk – Toegangsrechten"));
-                        Descendants(rights).OfType<RadioButton>().Single(r => r.Text == "Muis en toetsenbord toestaan").Checked = true;
-                        Button(rights, "Rechten opslaan").PerformClick();
-                        await WaitFor(() => host.Visible && view.Image is null ? host : null);
-                        session.Close();
-                        await WaitFor(() => Descendants(host).OfType<Label>().FirstOrDefault(l =>
-                            l.Text.Contains("Beschikbaar via") && l.Text.Contains("toegestaan")));
-                        (session, view) = await Connect(); // uses the same secret and the same saved contact
+                        if (book.Read().Single().LastConnected < DateTimeOffset.UtcNow.AddMinutes(-2) || profileStore.Load()?.Access != SessionAccess.Control)
+                            throw new Exception("Expected the authorized control session to be recorded.");
                         await WaitFor(() => Open("AngryDesk – Pc wordt bediend"));
                         if (!view.TabStop) throw new Exception("Viewer input disabled despite the host's control grant.");
                         using (var target = new Form { StartPosition = FormStartPosition.CenterScreen,
@@ -98,7 +97,7 @@ internal static class PasswordWindowTest
                         Button(Open("AngryDesk – Pc wordt bediend")!, "Sessie stoppen en pauzeren").PerformClick();
                         await WaitFor(() => host.Visible && view.Image is null ? host : null);
                         session.Close();
-                        Console.WriteLine("PASS actual Windows forms: view only, change rights on host, reconnect with same password, real mouse click and typing, host Stop");
+                        Console.WriteLine($"PASS Windows forms ({(migrate ? "existing password locally activated" : "new password without mode selector")}): same saved PC, actual viewer click and typing, host Stop");
                         result.TrySetResult();
                     }
                     catch (Exception e) { result.TrySetException(e); }

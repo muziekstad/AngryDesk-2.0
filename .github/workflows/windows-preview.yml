@@ -117,5 +117,5 @@ jobs:
           cat downloads/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
           gh release create v2.2.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title 'AngryDesk 2.2.1 voor Windows' \
-            --notes 'Installeer Hoofd op de pc van de helper en Cliënt op de pc die wordt gedeeld. Kies op de gedeelde pc Toegangsrechten om muis en toetsenbord toe te staan. Het huidige wachtwoord blijft geldig. Klik in Hoofd op een bewaarde pc of vul het vaste pc-nummer in. De eenmalige uitnodiging blijft beschikbaar.' \
+            --notes 'Installeer Hoofd op de pc van de helper en Cliënt op de pc die wordt gedeeld. Overnemen geeft na toestemming direct toegang tot muis en toetsenbord. Activeer bediening op de gedeelde pc één keer als een eerder ingesteld wachtwoord alleen kijktoegang had. Klik in Hoofd op een bewaarde pc of vul het vaste pc-nummer in. De eenmalige uitnodiging blijft beschikbaar.' \
             downloads/*

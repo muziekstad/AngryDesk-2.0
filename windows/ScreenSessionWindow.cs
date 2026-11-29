@@ -187,21 +187,19 @@ internal sealed class ScreenSessionWindow : Form
 
     private SessionAccess AskPermission(bool supportsControl)
     {
-        var view = new TaskDialogButton("Alleen meekijken");
-        var control = new TaskDialogButton("Muis en toetsenbord toestaan");
-        var cancel = TaskDialogButton.Cancel;
+        if (!supportsControl)
+            throw new IOException("Deze helper ondersteunt geen bediening. Werk AngryDesk Hoofd bij en verbind opnieuw.");
+        var allow = new TaskDialogButton("Overname toestaan");
+        var decline = new TaskDialogButton("Weigeren");
         var page = new TaskDialogPage
         {
-            Caption = "AngryDesk – Toestemming", Heading = "Wat mag de andere pc doen?",
-            Text = supportsControl ? "Kies of de ander ook mag klikken en typen op je pc. Je kunt de sessie op elk moment stoppen."
-                : "De andere pc vraagt om je scherm te bekijken.",
-            AllowCancel = true, DefaultButton = cancel
+            Caption = "AngryDesk – Toestemming", Heading = "Mag de helper deze pc overnemen?",
+            Text = "De helper ziet je scherm en kan klikken en typen. Je kunt de sessie op elk moment stoppen.",
+            AllowCancel = true, DefaultButton = decline
         };
-        page.Buttons.Add(view);
-        if (supportsControl) page.Buttons.Add(control);
-        page.Buttons.Add(cancel);
-        TaskDialogButton answer = TaskDialog.ShowDialog(this, page);
-        return answer == control ? SessionAccess.Control : answer == view ? SessionAccess.View : SessionAccess.Deny;
+        page.Buttons.Add(allow);
+        page.Buttons.Add(decline);
+        return TaskDialog.ShowDialog(this, page) == allow ? SessionAccess.Control : SessionAccess.Deny;
     }
 
     internal void ShowSharingBar(Rectangle workingArea)
@@ -243,7 +241,7 @@ internal sealed class ScreenSessionWindow : Form
         string code = invite.Text.Trim().Replace(" ", "").Replace("-", "");
         Guid remoteId = Guid.Empty;
         bool firstFrame = true;
-        bool accepted = false, canControl = false;
+        bool accepted = false;
         var inputs = Channel.CreateBounded<DesktopInput>(new BoundedChannelOptions(128)
         {
             SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait
@@ -255,8 +253,9 @@ internal sealed class ScreenSessionWindow : Form
                 () => status.Text = password is null ? "Wachten op toestemming van de delende pc…" : "Wachtwoord geverifieerd. Verbinding opzetten…",
                 (id, control) =>
                 {
+                    if (!control)
+                        throw new IOException("Cliënt heeft geen bediening toegestaan. Werk de gedeelde pc bij en klik daar zo nodig op ‘Bediening activeren’. Verbind daarna opnieuw.");
                     remoteId = id;
-                    canControl = control;
                     accepted = true;
                     invite.Clear();
                     status.Text = "Toestemming ontvangen. Wachten op het eerste beeld…";
@@ -299,19 +298,9 @@ internal sealed class ScreenSessionWindow : Form
             {
                 firstFrame = false;
                 WindowState = FormWindowState.Maximized;
-                if (canControl)
-                {
-                    screen.EnableInput(inputs.Writer, () => session?.Cancel());
-                    Text = "AngryDesk – Bediening actief";
-                    status.Text = "Bediening actief. Klik in het beeld om de andere pc te bedienen.";
-                }
-                else
-                {
-                    Text = "AngryDesk – Alleen meekijken";
-                    status.Text = password is null
-                    ? "Alleen meekijken. Kies voor bediening op de delende pc een nieuwe code en sta muis en toetsenbord toe."
-                    : "Alleen meekijken. Kies op de delende pc ‘Toegangsrechten’, sta muis en toetsenbord toe en verbind opnieuw.";
-                }
+                screen.EnableInput(inputs.Writer, () => session?.Cancel());
+                Text = "AngryDesk – Bediening actief";
+                status.Text = "Bediening actief. Klik in het beeld om de andere pc te bedienen.";
                 if (remoteId == Guid.Empty)
                     return;
                 try
