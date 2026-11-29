@@ -6,6 +6,14 @@ using System.Security.Cryptography.X509Certificates;
 using AngryDesk;
 using Org.BouncyCastle.Crypto;
 
+// Run under separate standard Windows accounts in the isolated CI job.
+if (args is ["--machine-id", string machineDir, string output])
+{
+    string legacy = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AngryDesk");
+    File.WriteAllText(output, DeviceIdentity.LoadForMachine(machineDir, legacy));
+    return;
+}
+
 // The private relay harness starts a fresh WSS listener and supplies its public certificate.
 if (args.Length != 3)
     throw new ArgumentException("Expected a loopback WSS URI, DER certificate and base64 frame marker.");
