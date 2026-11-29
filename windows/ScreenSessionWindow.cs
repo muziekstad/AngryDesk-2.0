@@ -16,6 +16,15 @@ internal sealed class ScreenSessionWindow : Form
     private readonly ComboBox displays = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
     private readonly ComboBox quality = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
     private readonly Screen[] availableScreens = Screen.AllScreens;
+    private readonly Panel sessionPanel = new() { Dock = DockStyle.Fill };
+    private readonly Button stopSharing = new() { Text = "Delen stoppen", Dock = DockStyle.Fill, Visible = false };
+    private Rectangle? setupBounds;
+    private FormWindowState setupState;
+    private readonly Label sessionNotice = new()
+    {
+        Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Padding = new Padding(16),
+        Visible = false, AccessibleName = "Verbindingsstatus"
+    };
     private CancellationTokenSource? session;
 
     public ScreenSessionWindow(string? deviceId, Action<Guid> recordConnection, string? initialCode = null)
@@ -24,7 +33,7 @@ internal sealed class ScreenSessionWindow : Form
         this.recordConnection = recordConnection;
         Text = "AngryDesk – Schermsessie";
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(840, 580);
+        ClientSize = AppRole.CanView ? new Size(840, 580) : new Size(760, 140);
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
         for (int index = 0; index < availableScreens.Length; index++)
         {
@@ -59,7 +68,9 @@ internal sealed class ScreenSessionWindow : Form
             Text = AppRole.CanView ? "Uitnodiging van de delende pc" : "Deel je scherm",
             Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 8, 0, 5)
         };
-        Controls.AddRange([screen, status, buttons, invite, heading]);
+        sessionPanel.Controls.AddRange([screen, sessionNotice, status, buttons, invite, heading]);
+        Controls.AddRange([sessionPanel, stopSharing]);
+        stopSharing.Click += (_, _) => session?.Cancel();
         if (initialCode is not null)
         {
             invite.Text = initialCode;
@@ -85,6 +96,8 @@ internal sealed class ScreenSessionWindow : Form
     {
         using var cancellation = new CancellationTokenSource();
         session = cancellation;
+        sessionNotice.Visible = false;
+        screen.Visible = true;
         host.Enabled = join.Enabled = displays.Enabled = quality.Enabled = false;
         stop.Enabled = true;
         try
@@ -94,7 +107,8 @@ internal sealed class ScreenSessionWindow : Form
         }
         catch (OperationCanceledException)
         {
-            status.Text = "Sessie gestopt of uitnodiging verlopen.";
+            status.Text = cancellation.IsCancellationRequested
+                ? "Je hebt de sessie gestopt." : "De verbinding is verlopen. Vraag een nieuwe uitnodiging.";
         }
         catch (Exception error) when (error is IOException or CryptographicException
             or System.Security.Authentication.AuthenticationException or Org.BouncyCastle.Crypto.CryptoException
@@ -106,8 +120,16 @@ internal sealed class ScreenSessionWindow : Form
         finally
         {
             session = null;
+            RestoreSessionWindow();
             host.Enabled = join.Enabled = displays.Enabled = quality.Enabled = true;
             stop.Enabled = false;
+            if (AppRole.CanView)
+            {
+                screen.Visible = false;
+                sessionNotice.Text = status.Text;
+                sessionNotice.Visible = true;
+                status.Text = "";
+            }
             var previous = screen.Image;
             screen.Image = null;
             previous?.Dispose();
@@ -141,7 +163,7 @@ internal sealed class ScreenSessionWindow : Form
             if (allowed)
             {
                 invite.Clear();
-                status.Text = "Scherm wordt gedeeld. Klik op Stoppen om direct te beëindigen.";
+                ShowSharingBar(Screen.FromControl(this).WorkingArea);
             }
             return Task.FromResult(allowed);
         }, () =>
@@ -152,20 +174,73 @@ internal sealed class ScreenSessionWindow : Form
         }, cancellationToken);
     }
 
+    internal void ShowSharingBar(Rectangle workingArea)
+    {
+        setupState = WindowState;
+        setupBounds = setupState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        WindowState = FormWindowState.Normal;
+        MaximizeBox = false;
+        Text = "AngryDesk – Je deelt je scherm";
+        sessionPanel.Visible = false;
+        stopSharing.Visible = true;
+        ClientSize = LogicalToDeviceUnits(new Size(230, 38));
+        int margin = LogicalToDeviceUnits(10);
+        Location = new Point(Math.Max(workingArea.Left, workingArea.Right - Width - margin),
+            Math.Min(workingArea.Top + margin, Math.Max(workingArea.Top, workingArea.Bottom - Height)));
+        TopMost = true;
+        stopSharing.Focus();
+    }
+
+    internal void RestoreSessionWindow()
+    {
+        if (setupBounds is not Rectangle previous)
+            return;
+
+        setupBounds = null;
+        TopMost = false;
+        WindowState = FormWindowState.Normal;
+        MaximizeBox = true;
+        Text = "AngryDesk – Schermsessie";
+        stopSharing.Visible = false;
+        sessionPanel.Visible = true;
+        Bounds = previous;
+        WindowState = setupState;
+    }
+
     private async Task ViewAsync(CancellationToken cancellationToken)
     {
         string code = invite.Text.Trim().Replace(" ", "").Replace("-", "");
         Guid remoteId = Guid.Empty;
         bool firstFrame = true;
-        await ScreenSession.ViewAsync(InternetRelay.Default, code,
-            () => status.Text = "Wachten op toestemming van de host.",
-            id =>
+        bool accepted = false;
+        status.Text = "Verbinden met de delende pc…";
+        try
+        {
+            await ScreenSession.ViewAsync(InternetRelay.Default, code,
+                () => status.Text = "Wachten op toestemming van de delende pc…",
+                id =>
+                {
+                    remoteId = id;
+                    accepted = true;
+                    invite.Clear();
+                    status.Text = "Toestemming ontvangen. Wachten op het eerste beeld…";
+                }, ReceiveFrame, cancellationToken);
+        }
+        catch (Exception error) when (error is EndOfStreamException or System.Net.WebSockets.WebSocketException ||
+            error is IOException { InnerException: System.Net.WebSockets.WebSocketException })
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string reason = (accepted, firstFrame, error) switch
             {
-                remoteId = id;
-                status.Text = id == Guid.Empty
-                    ? "Schermsessie actief. Deze hostversie geeft geen apparaat-ID door."
-                    : "Schermsessie actief.";
-            }, ReceiveFrame, cancellationToken);
+                (false, _, _) => "De verbinding is gesloten voordat de schermdeling begon.",
+                (true, true, _) => "De verbinding is gesloten voordat het eerste beeld compleet was.",
+                (_, _, EndOfStreamException { InnerException: EndOfStreamException }) =>
+                    "De verbinding viel weg tijdens het ontvangen van een schermbeeld.",
+                _ => "De schermdeling is beëindigd of de verbinding is weggevallen."
+            };
+            throw new IOException(reason + Environment.NewLine +
+                "Klik op de delende pc op ‘Nieuwe code’. Vul die code hier in en kies ‘Meekijken’.", error);
+        }
 
         void ReceiveFrame(byte[] frame)
         {
@@ -174,9 +249,13 @@ internal sealed class ScreenSessionWindow : Form
             var previous = screen.Image;
             screen.Image = new Bitmap(decoded);
             previous?.Dispose();
-            if (firstFrame && remoteId != Guid.Empty)
+            if (firstFrame)
             {
                 firstFrame = false;
+                status.Text = remoteId == Guid.Empty
+                    ? "Meekijken actief. Deze hostversie geeft geen apparaat-ID door." : "Meekijken actief.";
+                if (remoteId == Guid.Empty)
+                    return;
                 try
                 {
                     recordConnection(remoteId);

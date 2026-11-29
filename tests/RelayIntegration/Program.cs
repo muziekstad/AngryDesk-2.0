@@ -32,9 +32,30 @@ http.SslOptions.CertificateChainPolicy = new X509ChainPolicy { TrustMode = X509C
 http.SslOptions.CertificateChainPolicy.CustomTrustStore.Add(certificate);
 using var trustedInvoker = new HttpMessageInvoker(http);
 var relay = InternetRelay.ForLoopback(endpoint, trustedInvoker);
+await TestFrameBoundariesAsync();
 await TestWrongCodeAsync(relay);
 await TestConsentAsync(relay, marker, allow: false);
 await TestConsentAsync(relay, marker, allow: true);
+
+static async Task TestFrameBoundariesAsync()
+{
+    byte[][] ended = [[], [0, 0], [0, 0, 0, 3, 42]];
+    foreach (byte[] bytes in ended)
+    {
+        using var source = new MemoryStream(bytes);
+        try
+        {
+            await ScreenSession.ReadFrameAsync(source, new byte[4], CancellationToken.None);
+            throw new InvalidOperationException("A partial or absent frame was accepted.");
+        }
+        catch (EndOfStreamException error)
+        {
+            Require((error.InnerException is EndOfStreamException) == (bytes.Length > 0),
+                "Lost distinction between end of stream and truncated frame.");
+        }
+    }
+    Console.WriteLine("PASS boundary EOF, truncated frame header and truncated frame body");
+}
 
 static async Task TestWrongCodeAsync(InternetRelay relay)
 {
@@ -62,7 +83,7 @@ static async Task<Exception> AuthFailureAsync(Task task)
 
 static async Task TestConsentAsync(InternetRelay relay, byte[] marker, bool allow)
 {
-    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(115));
     using var hostStop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
     string code = Invitation.CreateCode();
     Guid identity = Guid.NewGuid();
@@ -73,13 +94,14 @@ static async Task TestConsentAsync(InternetRelay relay, byte[] marker, bool allo
     var waiting = Signal();
     var received = Signal();
     var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-    int captured = 0, accepted = 0;
+    int captured = 0, accepted = 0, frames = 0;
     Task host = ScreenSession.ShareAsync(relay, code, identity, registered.SetResult,
         () => { prompted.SetResult(); return decision.Task.WaitAsync(hostStop.Token); },
         () =>
         {
             Require(decision.Task.IsCompletedSuccessfully && decision.Task.Result, "Captured without consent.");
-            Interlocked.Increment(ref captured);
+            int sequence = Interlocked.Increment(ref captured);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(marker.Length), sequence);
             return payload;
         }, hostStop.Token);
     await ReadyOrFailureAsync(registered.Task, host, deadline.Token);
@@ -90,8 +112,13 @@ static async Task TestConsentAsync(InternetRelay relay, byte[] marker, bool allo
         Interlocked.Increment(ref accepted);
     }, bytes =>
     {
-        Require(Volatile.Read(ref accepted) == 1 && bytes.AsSpan().SequenceEqual(payload), "Incorrect frame.");
-        received.TrySetResult();
+        int sequence = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(marker.Length));
+        int count = Interlocked.Increment(ref frames);
+        Require(Volatile.Read(ref accepted) == 1 && sequence == count &&
+            bytes.AsSpan(0, marker.Length).SequenceEqual(marker) &&
+            bytes.AsSpan(marker.Length + 4).SequenceEqual(payload.AsSpan(marker.Length + 4)), "Incorrect frame.");
+        if (count == 180)
+            received.TrySetResult();
     }, deadline.Token);
 
     Task bothReady = Task.WhenAll(prompted.Task, waiting.Task);
@@ -122,7 +149,7 @@ static async Task TestConsentAsync(InternetRelay relay, byte[] marker, bool allo
     if (allow)
     {
         Require(captured > 0 && accepted == 1 && received.Task.IsCompletedSuccessfully, "Frame was not delivered.");
-        Console.WriteLine("PASS explicit consent, correct peer ID, exact 96 KiB frame, host Stop observed by viewer");
+        Console.WriteLine("PASS explicit consent, correct peer ID, 180 consecutive 96 KiB frames, host Stop observed by viewer");
     }
     else
     {

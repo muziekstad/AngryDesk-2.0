@@ -82,15 +82,29 @@ internal static class ScreenSession
         acceptedIdentity(remoteId);
         byte[] length = new byte[sizeof(int)];
         while (true)
+            receiveFrame(await ReadFrameAsync(stream, length, cancellationToken));
+    }
+
+    internal static async Task<byte[]> ReadFrameAsync(Stream stream, byte[] length, CancellationToken token)
+    {
+        // A peer closing between frames gives no reason. A partial header or payload is a broken frame.
+        int count = await stream.ReadAsync(length.AsMemory(), token);
+        if (count == 0)
+            throw new EndOfStreamException("De schermdeling is beëindigd of de verbinding is weggevallen.");
+        try
         {
-            await stream.ReadExactlyAsync(length, cancellationToken);
+            await stream.ReadExactlyAsync(length.AsMemory(count), token);
             int size = BinaryPrimitives.ReadInt32BigEndian(length);
             if (size is <= 0 or > MaxFrameBytes)
                 throw new IOException("Ongeldige grootte van het schermbeeld.");
 
             byte[] frame = new byte[size];
-            await stream.ReadExactlyAsync(frame, cancellationToken);
-            receiveFrame(frame);
+            await stream.ReadExactlyAsync(frame, token);
+            return frame;
+        }
+        catch (EndOfStreamException error)
+        {
+            throw new EndOfStreamException("De verbinding viel weg tijdens het ontvangen van een schermbeeld.", error);
         }
     }
 
