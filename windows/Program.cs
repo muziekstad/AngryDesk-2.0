@@ -13,6 +13,7 @@ internal record Computer(string Id, string Name, bool Favorite = false, DateTime
 internal sealed class AddressBook(string path)
 {
     public const int Capacity = 500;
+    internal string DirectoryName => Path.GetDirectoryName(path)!;
 
     public List<Computer> Read() => File.Exists(path)
         ? JsonSerializer.Deserialize<List<Computer>>(File.ReadAllText(path))
@@ -49,9 +50,19 @@ internal sealed class AddressBook(string path)
     {
         string id = NormalizeId(deviceId.ToString("D"));
         List<Computer> entries = Read();
+        string number = DeviceIdentity.DisplayNumber(deviceId);
+        var numeric = entries.Find(c => c.Id == number);
+        if (numeric is not null) entries.Remove(numeric);
         int index = entries.FindIndex(computer => computer.Id == id);
         if (index >= 0)
-            entries[index] = entries[index] with { LastConnected = connectedAt };
+            entries[index] = entries[index] with
+            {
+                Name = entries[index].Name.Length == 0 && numeric is not null ? numeric.Name : entries[index].Name,
+                Favorite = entries[index].Favorite || numeric?.Favorite == true,
+                LastConnected = connectedAt
+            };
+        else if (numeric is not null)
+            entries.Add(numeric with { Id = id, LastConnected = connectedAt });
         else if (entries.Count < Capacity)
             entries.Add(new Computer(id, "", LastConnected: connectedAt));
         else
@@ -101,6 +112,10 @@ internal sealed class MainWindow : Form
     private static readonly Color Ink = Color.FromArgb(250, 248, 249);
     private static readonly Color Accent = Color.FromArgb(255, 110, 116);
     private readonly AddressBook book;
+    private readonly PasswordReceiver? receiver;
+    private readonly PasswordStore? passwordStore;
+    private bool closing, drained;
+    private readonly Label availability = new() { AutoSize = true, MaximumSize = new Size(480, 0) };
     private readonly TextBox id = Input("AngryDesk-ID", 50);
     private readonly TextBox name = Input("Computernaam (optioneel)", 80);
     private readonly TextBox search = Input("Zoek op naam of ID", 80);
@@ -163,7 +178,7 @@ internal sealed class MainWindow : Form
         identity.ReadOnly = true;
         string? deviceNumber = Guid.TryParseExact(deviceId, "D", out Guid device)
             ? DeviceIdentity.DisplayNumber(device) : null;
-        identity.Text = deviceNumber ?? "Apparaatnummer niet beschikbaar";
+        identity.Text = deviceNumber is null ? "Apparaatnummer niet beschikbaar" : FormatNumber(deviceNumber);
         identity.ForeColor = Accent;
         session.Controls.Add(identity);
         var copy = ActionButton("Kopieer apparaatnummer", () => Clipboard.SetText(deviceNumber!));
@@ -172,34 +187,88 @@ internal sealed class MainWindow : Form
         session.Controls.Add(Caption(AppRole.CanView ? "Verbinden" : "Scherm delen", 16));
         if (AppRole.CanView)
         {
-            var code = Input("8-cijferige code van Cliënt", 9);
-            code.AccessibleName = "8-cijferige verbindingscode";
+            var code = Input("Pc-nummer of eenmalige code", 20);
+            code.AccessibleName = "Pc-nummer of eenmalige code";
             session.Controls.Add(code);
             var connect = ActionButton("Verbinden", () =>
             {
                 string value = code.Text.Replace(" ", "").Replace("-", "");
-                if (!Invitation.IsCode(value))
-                    throw new ArgumentException("Vul de 8-cijferige code van Cliënt in.");
-
-                using var window = new ScreenSessionWindow(deviceId,
-                    remoteId => book.RecordConnection(remoteId, DateTimeOffset.UtcNow), value);
-                window.ShowDialog(this);
-                Reload();
+                ConnectTo(value, deviceId);
             }, primary: true);
             session.Controls.Add(connect);
             AcceptButton = connect;
         }
         if (AppRole.CanHost)
         {
-            session.Controls.Add(ActionButton("Scherm delen", () =>
+            if (deviceNumber is not null)
             {
+                passwordStore = new PasswordStore(book.DirectoryName, deviceNumber);
+                receiver = new PasswordReceiver(this, device, message => availability.Text = message, InternetRelay.Default);
+                session.Controls.Add(ActionButton("Wachtwoord instellen / wijzigen", () =>
+                {
+                    var profile = PasswordDialog.Ask(this, deviceNumber, setup: true);
+                    if (profile is null) return;
+                    passwordStore.Save(profile);
+                    _ = receiver.SetAsync(profile);
+                }, primary: true));
+                var accessButtons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
+                accessButtons.Controls.Add(ActionButton("Beschikbaar maken", () =>
+                {
+                    if (receiver.Enabled) return;
+                    var profile = passwordStore.Load() ?? throw new InvalidOperationException("Stel eerst een wachtwoord in.");
+                    _ = receiver.SetAsync(profile);
+                }));
+                accessButtons.Controls.Add(ActionButton("Wachtwoordtoegang uitzetten", () =>
+                {
+                    passwordStore.Remove();
+                    _ = receiver.SetAsync(null);
+                    availability.Text = "Wachtwoordtoegang uitgeschakeld.";
+                }));
+                session.Controls.Add(accessButtons);
+                session.Controls.Add(availability);
+                Shown += (_, _) =>
+                {
+                    try
+                    {
+                        var profile = passwordStore.Load();
+                        if (profile is not null) _ = receiver.SetAsync(profile);
+                        else availability.Text = "Wachtwoordtoegang is uit.";
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+                    { availability.Text = "Wachtwoordtoegang is uit. Stel het wachtwoord opnieuw in."; }
+                };
+                FormClosing += async (_, e) =>
+                {
+                    if (drained) return;
+                    e.Cancel = true;
+                    if (closing) return;
+                    closing = true;
+                    Enabled = false;
+                    await receiver.SetAsync(null);
+                    drained = true;
+                    Close();
+                };
+            }
+            var manual = ActionButton("Eenmalige code · Scherm delen", null);
+            manual.Click += async (_, _) =>
+            {
+                bool resume = receiver?.Enabled == true;
+                manual.Enabled = false;
+                if (receiver is not null) await receiver.SetAsync(null);
+                if (closing || IsDisposed) return;
                 using var window = new ScreenSessionWindow(deviceId,
                     remoteId => book.RecordConnection(remoteId, DateTimeOffset.UtcNow));
                 // Leave the shared desktop free of the main window. The session keeps its own taskbar button.
                 Hide();
                 try { window.ShowDialog(this); }
-                finally { Show(); Activate(); }
-            }, primary: true));
+                finally
+                {
+                    Show(); Activate();
+                    manual.Enabled = true;
+                    if (resume && !closing && passwordStore is not null) Run(() => _ = receiver!.SetAsync(passwordStore.Load()));
+                }
+            };
+            session.Controls.Add(manual);
         }
         session.Controls.Add(ActionButton("Videobellen", () =>
         {
@@ -264,7 +333,56 @@ internal sealed class MainWindow : Form
             }
         };
         if (AppRole.CanView)
+        {
+            computers.AccessibleName = "Opgeslagen pc’s. Klik om met wachtwoord te verbinden.";
+            computers.MouseClick += (_, e) =>
+            {
+                int index = computers.IndexFromPoint(e.Location);
+                if (e.Button == MouseButtons.Left && index >= 0 && computers.Items[index] is Computer pc)
+                    Run(() => ConnectTo(pc.DisplayId, deviceId, pc.Id));
+            };
+            computers.KeyDown += (_, e) =>
+            {
+                if (e.KeyCode != Keys.Enter || computers.SelectedItem is not Computer pc) return;
+                e.SuppressKeyPress = true;
+                Run(() => ConnectTo(pc.DisplayId, deviceId, pc.Id));
+            };
+            computers.DrawMode = DrawMode.OwnerDrawFixed;
+            computers.ItemHeight = LogicalToDeviceUnits(47);
+            computers.DrawItem += (_, e) =>
+            {
+                if (e.Index < 0 || computers.Items[e.Index] is not Computer pc) return;
+                e.DrawBackground();
+                var rect = Rectangle.Inflate(e.Bounds, -6, 0);
+                rect.Height /= 2;
+                TextRenderer.DrawText(e.Graphics, (pc.Favorite ? "★  " : "") + (pc.Name.Length == 0 ? "Pc " + FormatNumber(pc.DisplayId) : pc.Name),
+                    e.Font, rect, e.ForeColor, TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+                rect.Y += rect.Height;
+                TextRenderer.DrawText(e.Graphics, FormatNumber(pc.DisplayId), e.Font, rect, e.ForeColor, TextFormatFlags.VerticalCenter);
+                e.DrawFocusRectangle();
+            };
             Run(Reload);
+        }
+    }
+
+    private static string FormatNumber(string number) => PasswordKey.IsNumber(number)
+        ? string.Join(" ", number[..3], number[3..6], number[6..9], number[9..]) : number;
+
+    private void ConnectTo(string address, string? localId, string? savedId = null)
+    {
+        PasswordKey? key = null;
+        if (PasswordKey.IsNumber(address))
+        {
+            Guid? expected = Guid.TryParse(savedId, out var guid) ? guid : null;
+            var entered = PasswordDialog.Ask(this, address, setup: false, expected);
+            if (entered is null) return;
+            key = entered.Key;
+        }
+        else if (!Invitation.IsCode(address) || savedId is not null)
+            throw new ArgumentException("Vul het vaste pc-nummer van 12 cijfers of de eenmalige code van 8 cijfers in.");
+        using var window = new ScreenSessionWindow(localId, id => book.RecordConnection(id, DateTimeOffset.UtcNow), address, key);
+        window.ShowDialog(this);
+        Reload();
     }
 
     private static TableLayoutPanel Card() => new()
@@ -298,7 +416,7 @@ internal sealed class MainWindow : Form
         Font = new Font(Font.FontFamily, size, size > 10 ? FontStyle.Bold : FontStyle.Regular)
     };
 
-    private Button ActionButton(string text, Action action, bool primary = false)
+    private Button ActionButton(string text, Action? action, bool primary = false)
     {
         var button = new Button
         {
@@ -307,7 +425,7 @@ internal sealed class MainWindow : Form
             BackColor = primary ? Accent : Background, ForeColor = primary ? Background : Ink
         };
         button.FlatAppearance.BorderSize = 0;
-        button.Click += (_, _) => Run(action);
+        if (action is not null) button.Click += (_, _) => Run(action);
         return button;
     }
 
@@ -326,9 +444,9 @@ internal sealed class MainWindow : Form
         identity.Text = deviceId ?? "";
         details.Controls.Add(identity);
         details.Controls.Add(Caption("Toegang", 16));
-        details.Controls.Add(Caption("De host moet iedere schermsessie goedkeuren."));
+        details.Controls.Add(Caption("Cliënt bepaalt of een eenmalige uitnodiging of een ingesteld wachtwoord toegang geeft."));
         details.Controls.Add(Caption("Verbinding", 16));
-        details.Controls.Add(Caption("Meekijken of bedienen via de versleutelde verbinding. De delende pc kiest per sessie."));
+        details.Controls.Add(Caption("Meekijken of bedienen via de versleutelde verbinding. De delende pc bepaalt de toegangsrechten."));
         settings.Controls.Add(details);
         settings.ShowDialog(this);
     }
@@ -338,7 +456,7 @@ internal sealed class MainWindow : Form
         status.Text = "";
         try { action(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException
-            or JsonException or ArgumentException or InvalidOperationException
+            or JsonException or ArgumentException or InvalidOperationException or System.Security.Cryptography.CryptographicException
             or System.ComponentModel.Win32Exception)
         {
             status.Text = error.Message;

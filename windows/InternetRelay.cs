@@ -33,6 +33,12 @@ internal sealed class InternetRelay
     internal Task<Stream> JoinByCodeAsync(string code, CancellationToken cancellationToken) =>
         PairAsync(4, Invitation.Locator(code), null, cancellationToken);
 
+    internal Task<Stream> OfferDeviceAsync(PasswordKey key, Action ready, CancellationToken token) =>
+        PairAsync(3, key.Locator(), ready, token);
+
+    internal Task<Stream> JoinDeviceAsync(PasswordKey key, CancellationToken token) =>
+        PairAsync(4, key.Locator(), null, token);
+
     private async Task<Stream> PairAsync(byte command, byte[] token, Action? registered,
         CancellationToken cancellationToken)
     {
