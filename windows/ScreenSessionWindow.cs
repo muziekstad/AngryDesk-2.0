@@ -1,15 +1,10 @@
-using System.Buffers.Binary;
 using System.Drawing.Imaging;
 using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 
 namespace AngryDesk;
 
 internal sealed class ScreenSessionWindow : Form
 {
-    private const int MaxFrameBytes = 4 * 1024 * 1024;
-    private const int TokenBytes = 32;
-    private const byte SessionAcceptedWithIdentity = 2;
     private readonly Guid? localId;
     private readonly Action<Guid> recordConnection;
     private readonly TextBox invite = new() { Dock = DockStyle.Top, PlaceholderText = "8-cijferige internetcode", AccessibleName = "Tijdelijke uitnodiging", MaxLength = 9 };
@@ -132,92 +127,48 @@ internal sealed class ScreenSessionWindow : Form
             _ => (1600, 72L)
         };
         Guid identity = localId ?? throw new InvalidOperationException("Apparaat-ID ontbreekt. Scherm delen is niet beschikbaar.");
-        using RSA key = RSA.Create(2048);
-        var request = new CertificateRequest("CN=angrydesk-peer", key, HashAlgorithmName.SHA256,
-            RSASignaturePadding.Pkcs1);
-        using var generated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(8));
-        byte[] pfx = generated.Export(X509ContentType.Pfx);
-        using var certificate = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.UserKeySet);
-        CryptographicOperations.ZeroMemory(pfx);
-        string shortCode = Invitation.CreateCode();
-        byte[] token = Invitation.SessionToken(shortCode);
-        byte[] pin = SessionTransport.Fingerprint(certificate);
-
-        await using Stream connection = await AcceptConnectionAsync(shortCode, cancellationToken);
-        using var handshakeDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        handshakeDeadline.CancelAfter(TimeSpan.FromSeconds(25));
-        await Invitation.AuthenticateAsync(connection, shortCode, pin, handshakeDeadline.Token);
-        await using var stream = await SessionTransport.OpenHostAsync(connection, certificate, handshakeDeadline.Token);
-        byte[] proof = new byte[TokenBytes];
-        await stream.ReadExactlyAsync(proof, handshakeDeadline.Token);
-        if (!CryptographicOperations.FixedTimeEquals(proof, token))
-            throw new IOException("De uitnodiging klopt niet.");
-
-        if (MessageBox.Show(this, "Scherm delen met de ontvanger van je internetuitnodiging?",
-            "AngryDesk – Toestemming", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-            MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-            return;
-
-        invite.Clear();
-        status.Text = "Scherm wordt gedeeld. Klik op Stoppen om direct te beëindigen.";
-        await stream.WriteAsync(new byte[] { SessionAcceptedWithIdentity }, cancellationToken);
-        await stream.WriteAsync(identity.ToByteArray(), cancellationToken);
-        byte[] length = new byte[sizeof(int)];
-        while (true)
+        string code = Invitation.CreateCode();
+        status.Text = "Verbinding met de AngryDesk-relay wordt opgezet.";
+        await ScreenSession.ShareAsync(InternetRelay.Default, code, identity, () =>
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            invite.Text = code[..4] + " " + code[4..];
+            status.Text = "Deel de internetuitnodiging via een vertrouwd kanaal.";
+        }, () =>
+        {
+            bool allowed = MessageBox.Show(this, "Scherm delen met de ontvanger van je internetuitnodiging?",
+                "AngryDesk – Toestemming", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            if (allowed)
+            {
+                invite.Clear();
+                status.Text = "Scherm wordt gedeeld. Klik op Stoppen om direct te beëindigen.";
+            }
+            return Task.FromResult(allowed);
+        }, () =>
+        {
             Screen display = Screen.AllScreens.FirstOrDefault(item => item.DeviceName == displayName)
                 ?? throw new InvalidOperationException("Het gekozen beeldscherm is losgekoppeld.");
-            byte[] frame = CaptureScreen(display.Bounds, width, jpegQuality);
-            BinaryPrimitives.WriteInt32BigEndian(length, frame.Length);
-            await stream.WriteAsync(length, cancellationToken);
-            await stream.WriteAsync(frame, cancellationToken);
-            await Task.Delay(350, cancellationToken);
-        }
+            return CaptureScreen(display.Bounds, width, jpegQuality);
+        }, cancellationToken);
     }
 
     private async Task ViewAsync(CancellationToken cancellationToken)
     {
         string code = invite.Text.Trim().Replace(" ", "").Replace("-", "");
-        if (!Invitation.IsCode(code))
-            throw new ArgumentException("Vul de 8-cijferige internetcode in.");
-
-        using var connectDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        connectDeadline.CancelAfter(TimeSpan.FromSeconds(25));
-        await using Stream connection = await InternetRelay.JoinByCodeAsync(code, connectDeadline.Token);
-        byte[] pin = await Invitation.AuthenticateAsync(connection, code, null, connectDeadline.Token);
-        await using var stream = await SessionTransport.OpenClientAsync(connection, pin, connectDeadline.Token);
-        await stream.WriteAsync(Invitation.SessionToken(code), connectDeadline.Token);
-        status.Text = "Wachten op toestemming van de host.";
-        byte[] accepted = new byte[1];
-        await stream.ReadExactlyAsync(accepted, cancellationToken);
-        if (accepted[0] is not (1 or SessionAcceptedWithIdentity))
-            throw new IOException("De host heeft geen toestemming gegeven.");
-
         Guid remoteId = Guid.Empty;
-        if (accepted[0] == SessionAcceptedWithIdentity)
-        {
-            byte[] identity = new byte[16];
-            await stream.ReadExactlyAsync(identity, cancellationToken);
-            remoteId = new Guid(identity);
-            if (remoteId == Guid.Empty)
-                throw new IOException("De host stuurde een ongeldige apparaat-ID.");
-        }
-
-        status.Text = remoteId == Guid.Empty
-            ? "Schermsessie actief. Deze hostversie geeft geen apparaat-ID door."
-            : "Schermsessie actief.";
         bool firstFrame = true;
-        byte[] length = new byte[sizeof(int)];
-        while (true)
-        {
-            await stream.ReadExactlyAsync(length, cancellationToken);
-            int size = BinaryPrimitives.ReadInt32BigEndian(length);
-            if (size is <= 0 or > MaxFrameBytes)
-                throw new IOException("Ongeldige grootte van het schermbeeld.");
+        await ScreenSession.ViewAsync(InternetRelay.Default, code,
+            () => status.Text = "Wachten op toestemming van de host.",
+            id =>
+            {
+                remoteId = id;
+                status.Text = id == Guid.Empty
+                    ? "Schermsessie actief. Deze hostversie geeft geen apparaat-ID door."
+                    : "Schermsessie actief.";
+            }, ReceiveFrame, cancellationToken);
 
-            byte[] frame = new byte[size];
-            await stream.ReadExactlyAsync(frame, cancellationToken);
+        void ReceiveFrame(byte[] frame)
+        {
             using var bytes = new MemoryStream(frame, writable: false);
             using var decoded = Image.FromStream(bytes, useEmbeddedColorManagement: false, validateImageData: true);
             var previous = screen.Image;
@@ -239,18 +190,6 @@ internal sealed class ScreenSessionWindow : Form
         }
     }
 
-    private async Task<Stream> AcceptConnectionAsync(string code, CancellationToken cancellationToken)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(TimeSpan.FromMinutes(2));
-        status.Text = "Verbinding met de AngryDesk-relay wordt opgezet.";
-        return await InternetRelay.OfferByCodeAsync(code, () =>
-        {
-            invite.Text = code[..4] + " " + code[4..];
-            status.Text = "Deel de internetuitnodiging via een vertrouwd kanaal.";
-        }, deadline.Token);
-    }
-
     private static byte[] CaptureScreen(Rectangle source, int width, long quality)
     {
         using var capture = new Bitmap(source.Width, source.Height);
@@ -265,7 +204,7 @@ internal sealed class ScreenSessionWindow : Form
         using var parameters = new EncoderParameters(1);
         parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
         resized.Save(buffer, jpeg, parameters);
-        if (buffer.Length > MaxFrameBytes)
+        if (buffer.Length > ScreenSession.MaxFrameBytes)
             throw new IOException("Het schermbeeld is te groot.");
         return buffer.ToArray();
     }

@@ -1,26 +1,46 @@
+using System.Net.Http;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 
 namespace AngryDesk;
 
-internal static class InternetRelay
+internal sealed class InternetRelay
 {
-    private static readonly Uri Endpoint = new("wss://angrydesk-internet-relay-production.up.railway.app/tunnel");
+    internal static InternetRelay Default { get; } = new(
+        new Uri("wss://angrydesk-internet-relay-production.up.railway.app/tunnel"), null);
 
-    internal static Task<Stream> OfferByCodeAsync(string code, Action ready, CancellationToken cancellationToken) =>
+    private readonly Uri endpoint;
+    private readonly HttpMessageInvoker? http;
+
+    private InternetRelay(Uri endpoint, HttpMessageInvoker? http)
+    {
+        this.endpoint = endpoint;
+        this.http = http;
+    }
+
+    internal static InternetRelay ForLoopback(Uri endpoint, HttpMessageInvoker http)
+    {
+        if (!endpoint.IsAbsoluteUri || endpoint.Scheme != "wss" || endpoint.Host != "127.0.0.1" ||
+            endpoint.AbsolutePath != "/tunnel" || endpoint.UserInfo != "" || endpoint.Query != "" ||
+            endpoint.Fragment != "")
+            throw new ArgumentException("Verwacht een lokaal WSS-tunneladres.", nameof(endpoint));
+        return new InternetRelay(endpoint, http);
+    }
+
+    internal Task<Stream> OfferByCodeAsync(string code, Action ready, CancellationToken cancellationToken) =>
         PairAsync(3, Invitation.Locator(code), ready, cancellationToken);
 
-    internal static Task<Stream> JoinByCodeAsync(string code, CancellationToken cancellationToken) =>
+    internal Task<Stream> JoinByCodeAsync(string code, CancellationToken cancellationToken) =>
         PairAsync(4, Invitation.Locator(code), null, cancellationToken);
 
-    private static async Task<Stream> PairAsync(byte command, byte[] token, Action? registered,
+    private async Task<Stream> PairAsync(byte command, byte[] token, Action? registered,
         CancellationToken cancellationToken)
     {
         var socket = new ClientWebSocket();
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
         try
         {
-            await socket.ConnectAsync(Endpoint, cancellationToken);
+            await socket.ConnectAsync(endpoint, http, cancellationToken);
             var stream = new RelayStream(socket);
             byte[] request = new byte[33];
             request[0] = command;
