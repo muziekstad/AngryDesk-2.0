@@ -7,7 +7,7 @@ using Org.BouncyCastle.Crypto;
 namespace AngryDesk;
 
 // Owned by the interactive client form. All lifecycle changes run on its UI thread.
-internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string> status, InternetRelay relay)
+internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string> status, InternetRelay relay, Action<Form>? editAccess = null)
 {
     private CancellationTokenSource? cancellation;
     private Task running = Task.CompletedTask;
@@ -49,14 +49,19 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
             string displayName = display.DeviceName;
             Rectangle Bounds() => Screen.AllScreens.FirstOrDefault(s => s.DeviceName == displayName)?.Bounds
                 ?? throw new InvalidOperationException("Het gedeelde beeldscherm is losgekoppeld.");
-            var desktop = new WindowsDesktopInput(Bounds);
+            Button? stop = null;
+            var desktop = new WindowsDesktopInput(Bounds, blocked =>
+            {
+                if (stop is not null) stop.Text = blocked ? "Windows blokkeert invoer · Stoppen" : "Sessie stoppen en pauzeren";
+            });
             try
             {
                 status("Wachtwoordtoegang wordt aangemeld…");
                 await ScreenSession.ShareAsync(relay, profile.Key.Number, identity, () =>
                 {
                     registered = true;
-                    status("Beschikbaar via pc-nummer en wachtwoord.");
+                    status(profile.Access == SessionAccess.Control ? "Beschikbaar via pc-nummer en wachtwoord · Muis en toetsenbord toegestaan."
+                        : "Beschikbaar via pc-nummer en wachtwoord · Alleen meekijken.");
                 }, supportsControl =>
                 {
                     token.ThrowIfCancellationRequested();
@@ -67,14 +72,20 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
                     {
                         Text = canControl ? "AngryDesk – Pc wordt bediend" : "AngryDesk – Iemand kijkt mee",
                         TopMost = true, StartPosition = FormStartPosition.Manual,
-                        FormBorderStyle = FormBorderStyle.FixedToolWindow, ClientSize = new Size(250, 42)
+                        FormBorderStyle = FormBorderStyle.FixedToolWindow, ClientSize = new Size(288, !canControl && editAccess is not null ? 78 : 42)
                     };
                     var area = display.WorkingArea;
                     indicator.Location = new Point(Math.Max(area.Left, area.Right - indicator.Width - 12), area.Top + 12);
-                    var stop = new Button { Dock = DockStyle.Fill, Text = "Sessie stoppen en pauzeren" };
+                    stop = new Button { Dock = DockStyle.Fill, Text = "Sessie stoppen en pauzeren" };
                     stop.Click += (_, _) => Pause();
                     indicator.FormClosing += (_, e) => { if (!token.IsCancellationRequested) { e.Cancel = true; Pause(); } };
                     indicator.Controls.Add(stop);
+                    if (!canControl && editAccess is not null)
+                    {
+                        var rights = new Button { Text = "Toegangsrechten", Dock = DockStyle.Top, Height = 34 };
+                        rights.Click += (_, _) => editAccess(indicator);
+                        indicator.Controls.Add(rights);
+                    }
                     restoreOwner = owner.Visible;
                     owner.Hide();
                     indicator.Show();

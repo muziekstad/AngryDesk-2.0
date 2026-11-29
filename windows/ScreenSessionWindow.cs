@@ -160,7 +160,8 @@ internal sealed class ScreenSessionWindow : Form
         Guid identity = localId ?? throw new InvalidOperationException("Apparaat-ID ontbreekt. Scherm delen is niet beschikbaar.");
         Rectangle DisplayBounds() => Screen.AllScreens.FirstOrDefault(item => item.DeviceName == displayName)?.Bounds
             ?? throw new InvalidOperationException("Het gekozen beeldscherm is losgekoppeld.");
-        using var desktopInput = new WindowsDesktopInput(DisplayBounds);
+        using var desktopInput = new WindowsDesktopInput(DisplayBounds, blocked =>
+            stopSharing.Text = blocked ? "Windows blokkeert invoer · Stoppen" : "Bediening en delen stoppen");
         string code = Invitation.CreateCode();
         status.Text = "Verbinding met de AngryDesk-relay wordt opgezet.";
         await ScreenSession.ShareAsync(relay, code, identity, () =>
@@ -301,9 +302,16 @@ internal sealed class ScreenSessionWindow : Form
                 if (canControl)
                 {
                     screen.EnableInput(inputs.Writer, () => session?.Cancel());
+                    Text = "AngryDesk – Bediening actief";
                     status.Text = "Bediening actief. Klik in het beeld om de andere pc te bedienen.";
                 }
-                else status.Text = "Alleen meekijken. Muis en toetsenbord staan uit.";
+                else
+                {
+                    Text = "AngryDesk – Alleen meekijken";
+                    status.Text = password is null
+                    ? "Alleen meekijken. Kies voor bediening op de delende pc een nieuwe code en sta muis en toetsenbord toe."
+                    : "Alleen meekijken. Kies op de delende pc ‘Toegangsrechten’, sta muis en toetsenbord toe en verbind opnieuw.";
+                }
                 if (remoteId == Guid.Empty)
                     return;
                 try

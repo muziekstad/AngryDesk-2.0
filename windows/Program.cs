@@ -205,15 +205,32 @@ internal sealed class MainWindow : Form
             if (deviceNumber is not null)
             {
                 passwordStore = new PasswordStore(book.DirectoryName, deviceNumber);
-                receiver = new PasswordReceiver(this, device, message => availability.Text = message, relay);
+                SessionAccess? savedAccess = null;
+                var rights = ActionButton("Toegangsrechten", () => EditAccess(this));
+                rights.Enabled = false;
+                receiver = new PasswordReceiver(this, device, message => availability.Text = message, relay,
+                    window => Run(() => EditAccess(window)));
+                void EditAccess(IWin32Window owner)
+                {
+                    var current = passwordStore.Load() ?? throw new InvalidOperationException("Stel eerst een wachtwoord in.");
+                    var selected = PasswordDialog.ChooseAccess(owner, current.Access);
+                    if (selected is null || selected == current.Access) return;
+                    var updated = current with { Access = selected.Value };
+                    passwordStore.Save(updated);
+                    savedAccess = updated.Access;
+                    if (receiver.Enabled) _ = receiver.SetAsync(updated);
+                }
                 session.Controls.Add(ActionButton("Wachtwoord instellen / wijzigen", () =>
                 {
-                    var profile = PasswordDialog.Ask(this, deviceNumber, setup: true);
+                    var profile = PasswordDialog.Ask(this, deviceNumber, setup: true, currentAccess: savedAccess);
                     if (profile is null) return;
                     passwordStore.Save(profile);
+                    savedAccess = profile.Access;
+                    rights.Enabled = true;
                     _ = receiver.SetAsync(profile);
                 }, primary: true));
                 var accessButtons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
+                accessButtons.Controls.Add(rights);
                 accessButtons.Controls.Add(ActionButton("Beschikbaar maken", () =>
                 {
                     if (receiver.Enabled) return;
@@ -223,6 +240,8 @@ internal sealed class MainWindow : Form
                 accessButtons.Controls.Add(ActionButton("Wachtwoordtoegang uitzetten", () =>
                 {
                     passwordStore.Remove();
+                    savedAccess = null;
+                    rights.Enabled = false;
                     _ = receiver.SetAsync(null);
                     availability.Text = "Wachtwoordtoegang uitgeschakeld.";
                 }));
@@ -233,7 +252,12 @@ internal sealed class MainWindow : Form
                     try
                     {
                         var profile = passwordStore.Load();
-                        if (profile is not null) _ = receiver.SetAsync(profile);
+                        if (profile is not null)
+                        {
+                            savedAccess = profile.Access;
+                            rights.Enabled = true;
+                            _ = receiver.SetAsync(profile);
+                        }
                         else availability.Text = "Wachtwoordtoegang is uit.";
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
