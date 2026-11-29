@@ -10,7 +10,7 @@ internal static class InvitationTest
     public static async Task<bool> RunAsync()
     {
         string code = Invitation.CreateCode();
-        if (!Invitation.IsCode(code))
+        if (code.Length != 8 || !Invitation.IsCode(code) || Invitation.IsCode("1234567890123456"))
             return false;
         string wrongCode = code[..^1] + (code[^1] == '0' ? '1' : '0');
         if (!Invitation.Locator(code).AsSpan().SequenceEqual(Invitation.Locator(wrongCode)))

@@ -9,15 +9,14 @@ namespace AngryDesk;
 
 internal static class Invitation
 {
-    private const int LocatorLength = 7;
-    private const int CodeLength = 16;
+    private const int LocatorLength = 4;
+    private const int CodeLength = 8;
     private const int MaxIntegerBytes = 385;
 
-    public static string CreateCode() => RandomNumberGenerator.GetInt32(10_000_000).ToString("D7", CultureInfo.InvariantCulture)
-        + RandomNumberGenerator.GetInt32(1_000_000_000).ToString("D9", CultureInfo.InvariantCulture);
+    public static string CreateCode() => RandomNumberGenerator.GetInt32(100_000_000).ToString("D8", CultureInfo.InvariantCulture);
 
     public static bool IsCode(string code) => code.Length == CodeLength && code.All(char.IsAsciiDigit);
-    public static byte[] Locator(string code) => Encoding.ASCII.GetBytes("AngryDesk invitation v1:" + code[..LocatorLength]);
+    public static byte[] Locator(string code) => Encoding.ASCII.GetBytes("AngryDesk invitation v2:" + code[..LocatorLength]);
     public static byte[] SessionToken(string code) => SHA256.HashData(Encoding.ASCII.GetBytes(code));
 
     internal static async Task<byte[]> AuthenticateAsync(Stream stream, string code, byte[]? hostPin, CancellationToken token)
@@ -45,7 +44,7 @@ internal static class Invitation
 
         byte[] material = secret.ToByteArrayUnsigned();
         byte[] key = HKDF.DeriveKey(HashAlgorithmName.SHA256, material, 32,
-            info: "AngryDesk invitation v1 certificate"u8.ToArray());
+            info: "AngryDesk invitation v2 certificate"u8.ToArray());
         CryptographicOperations.ZeroMemory(material);
         try
         {

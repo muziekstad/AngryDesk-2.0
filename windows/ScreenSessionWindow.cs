@@ -12,7 +12,7 @@ internal sealed class ScreenSessionWindow : Form
     private const byte SessionAcceptedWithIdentity = 2;
     private readonly Guid? localId;
     private readonly Action<Guid> recordConnection;
-    private readonly TextBox invite = new() { Dock = DockStyle.Top, PlaceholderText = "16-cijferige internetcode", AccessibleName = "Tijdelijke uitnodiging", MaxLength = 19 };
+    private readonly TextBox invite = new() { Dock = DockStyle.Top, PlaceholderText = "8-cijferige internetcode", AccessibleName = "Tijdelijke uitnodiging", MaxLength = 9 };
     private readonly PictureBox screen = new() { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom };
     private readonly Label status = new() { Dock = DockStyle.Bottom, AutoSize = true };
     private readonly Button host = new() { Text = "Delen aanvragen", AutoSize = true };
@@ -173,7 +173,7 @@ internal sealed class ScreenSessionWindow : Form
     {
         string code = invite.Text.Trim().Replace(" ", "").Replace("-", "");
         if (!Invitation.IsCode(code))
-            throw new ArgumentException("Vul de 16-cijferige internetcode in.");
+            throw new ArgumentException("Vul de 8-cijferige internetcode in.");
 
         using var connectDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         connectDeadline.CancelAfter(TimeSpan.FromSeconds(25));
@@ -239,7 +239,7 @@ internal sealed class ScreenSessionWindow : Form
         status.Text = "Verbinding met de AngryDesk-relay wordt opgezet.";
         return await InternetRelay.OfferByCodeAsync(code, () =>
         {
-            invite.Text = code[..4] + " " + code[4..8] + " " + code[8..12] + " " + code[12..];
+            invite.Text = code[..4] + " " + code[4..];
             status.Text = "Deel de internetuitnodiging via een vertrouwd kanaal.";
         }, deadline.Token);
     }
