@@ -23,8 +23,21 @@ internal static class CaptionTarget
 
     private sealed class ObservedForm : Form
     {
+        private nint hoveredPart;
+        private Point hoverPosition;
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == 0x00a0) // Real WM_NCMOUSEMOVE includes DWM's hit test.
+            {
+                hoveredPart = m.WParam;
+                hoverPosition = new Point((short)(m.LParam.ToInt64() & 0xffff), (short)(m.LParam.ToInt64() >> 16));
+            }
+            if (m.Msg == ReadHover)
+            {
+                var requested = new Point((short)(m.LParam.ToInt64() & 0xffff), (short)(m.LParam.ToInt64() >> 16));
+                m.Result = Math.Abs(hoverPosition.X - requested.X) <= 2 && Math.Abs(hoverPosition.Y - requested.Y) <= 2 ? hoveredPart : -1;
+                return;
+            }
             if (m.Msg is 0x0112 or 0x0005 or 0x00a1 or 0x00a2 or 0x0010)
                 Console.WriteLine($"CAPTION hwnd={m.HWnd} msg={m.Msg:X} w={m.WParam:X} l={m.LParam:X}");
             base.WndProc(ref m);
@@ -59,13 +72,7 @@ internal static class CaptionTarget
                 await Task.Delay(80, token);
                 g.CopyFromScreen(center, Point.Empty, sample.Size);
             } while (!IsZoomed(hwnd) || sample.GetPixel(0, 0).ToArgb() != Color.MediumOrchid.ToArgb());
-            var hits = new List<int>();
-            for (int x = desktop.Right - 2; x > Math.Max(desktop.Left, desktop.Right - 300); x -= 2)
-            {
-                if (SendMessage(hwnd, 0x0084, 0, Packed(new Point(x, y))) == 8) hits.Add(x); // HTMINBUTTON
-            }
-            if (hits.Count == 0) throw new Exception("Windows did not identify the native minimize button.");
-            var minus = new Point(hits[hits.Count / 2], y);
+            var minus = await FindMinimizeAsync(hwnd, view, inViewer, desktop, y, token);
             if (WindowFromPoint(minus) != hwnd) throw new Exception("The native minimize button is covered.");
 
             nint point = Packed(inViewer(minus));
@@ -97,6 +104,39 @@ internal static class CaptionTarget
                 if (!target.WaitForExit(1200)) target.Kill(entireProcessTree: true);
             }
         }
+    }
+
+    private const int ReadHover = 0x8001;
+    private const int MinButton = 8;
+
+    private static async Task<Point> FindMinimizeAsync(nint hwnd, RemoteScreenView view, Func<Point, Point> inViewer,
+        Rectangle desktop, int y, CancellationToken token)
+    {
+        // The maximized DWM frame can place its controls differently from a direct WM_NCHITTEST
+        // to DefWindowProc. Use the actual window-manager hover at the relayed pointer.
+        int hits = 0;
+        for (int x = desktop.Right - 8; x >= Math.Max(desktop.Left, desktop.Right - 250); x -= 6)
+        {
+            var candidate = new Point(x, y);
+            SendMessage(view.Handle, 0x0200, 0, Packed(inViewer(candidate)));
+            nint part = -1;
+            for (int wait = 0; part == -1 && wait < 8; wait++)
+            {
+                await Task.Delay(15, token);
+                part = SendMessage(hwnd, ReadHover, 0, Packed(candidate));
+            }
+            hits = part == MinButton ? hits + 1 : 0;
+            if (hits == 2) return candidate;
+        }
+        // Some Windows themes implement non-client hover entirely in DWM. In that case query
+        // Windows UI Automation for the button's accessible bounds on the English runner.
+        var element = System.Windows.Automation.AutomationElement.FromHandle(hwnd);
+        var button = element.FindFirst(System.Windows.Automation.TreeScope.Descendants,
+            new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.NameProperty, "Minimize"));
+        if (button is null) throw new Exception("Windows did not expose a visible minimize button.");
+        var bounds = button.Current.BoundingRectangle;
+        if (bounds.IsEmpty || bounds.Width < 2 || bounds.Height < 2) throw new Exception("The minimize button has no accessible bounds.");
+        return new Point((int)(bounds.Left + bounds.Width / 2), (int)(bounds.Top + bounds.Height / 2));
     }
 
     private static nint Packed(Point point) => (point.Y << 16) | (point.X & 0xffff);
