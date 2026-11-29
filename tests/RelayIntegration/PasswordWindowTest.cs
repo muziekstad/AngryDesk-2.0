@@ -63,7 +63,7 @@ internal static class PasswordWindowTest
                             var session = await WaitFor(() => Application.OpenForms.OfType<ScreenSessionWindow>().FirstOrDefault());
                             if (request)
                             {
-                                var approval = await WaitFor(() => Open("AngryDesk – Verbindingsverzoek"));
+                                var approval = await WaitFor(() => Open("AngryDesk – Verbindingsverzoek") is { Visible: true } dialog ? dialog : null);
                                 string fingerprint = Descendants(approval).OfType<TextBox>().Single().Text;
                                 await WaitFor(() => Descendants(session).OfType<Label>().FirstOrDefault(l => l.Visible && l.Text.Contains(fingerprint)));
                                 if (fingerprint.Replace(" ", "").Length != 24 || Descendants(session).OfType<RemoteScreenView>().Any(v => v.Image is not null))
@@ -152,7 +152,9 @@ internal static class PasswordWindowTest
                         // Immediately reopen the same saved PC. Connect re-enters the password or checks
                         // a fresh request and waits for local consent before expecting the next frame.
                         (session, view) = await Connect();
-                        Button(Open("AngryDesk – Pc wordt bediend")!, "Sessie beëindigen").PerformClick();
+                        var activeIndicator = Open("AngryDesk – Pc wordt bediend")!;
+                        if (request) PostMessage(activeIndicator.Handle, 0x0010, 0, 0);
+                        else Button(activeIndicator, "Sessie beëindigen").PerformClick();
                         await WaitFor(() => view.Image is null && Button(session, "Terug naar adresboek").Visible ? session : null);
                         Button(session, "Terug naar adresboek").PerformClick();
                         await WaitFor(() => session.IsDisposed && helper.Enabled ? helper : null);

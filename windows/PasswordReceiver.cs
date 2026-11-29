@@ -83,7 +83,7 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
                     endVisit.Click += (_, _) => visit.Cancel();
                     stop = new Button { AutoSize = true, Text = "Sessie stoppen en pauzeren" };
                     stop.Click += (_, _) => Pause();
-                    indicator.FormClosing += (_, e) => { if (!token.IsCancellationRequested) { e.Cancel = true; Pause(); } };
+                    indicator.FormClosing += (_, e) => { if (!token.IsCancellationRequested) { e.Cancel = true; visit.Cancel(); } };
                     actions.Controls.AddRange([endVisit, stop]);
                     indicator.Controls.Add(actions);
                     indicator.Shown += (_, _) => ScreenSessionWindow.PositionSharingBar(indicator, display.WorkingArea);
