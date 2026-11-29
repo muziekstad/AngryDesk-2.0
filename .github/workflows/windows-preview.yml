@@ -3,7 +3,7 @@ name: AngryDesk Windows preview
 on:
   pull_request:
   push:
-    branches: [development/2.0, release/windows-2.2.2]
+    branches: [development/2.0, release/windows-2.2.3]
   workflow_dispatch:
 
 permissions:
@@ -18,8 +18,12 @@ jobs:
         include:
           - role: Main
             label: Hoofd
+            shortcut: Hoofd
+            previous_hash: 715aba9f9f24b53f9a12c9e71fa7ec7480413e74cf94ee4066fac38ece22477f
           - role: Client
             label: Client
+            shortcut: Cliënt
+            previous_hash: 0a8ffcf67f5d681d7e0dc7a2ea1b30f49cc0dc77bb146b5f64b7b3b69bfe9b0f
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -64,27 +68,10 @@ jobs:
       - name: Scan Windows binaries and verify their SHA-256
         shell: pwsh
         run: ./windows/Scan-Preview.ps1 -Directory preview
-      - name: Install, update and uninstall on the Windows runner
+      - name: Verify desktop shortcut on install, upgrade and uninstall
         shell: pwsh
         run: |
-          $location = Join-Path $env:LOCALAPPDATA 'Programs/AngryDesk-${{ matrix.label }}'
-          $exe = Join-Path $location 'AngryDesk.exe'
-          $data = Join-Path $env:LOCALAPPDATA 'AngryDesk'
-          New-Item -Path $data -ItemType Directory -Force | Out-Null
-          $marker = Join-Path $data 'installer-test-marker'
-          'Keep app data during update' | Set-Content -LiteralPath $marker
-          $expected = (Get-FileHash preview/AngryDesk.exe).Hash
-          for ($attempt = 0; $attempt -lt 2; $attempt++) {
-            $setup = Start-Process preview/AngryDesk-${{ matrix.label }}-Setup-x64.exe -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru
-            if (!$setup.WaitForExit(60000)) { $setup.Kill(); throw 'Installer timed out.' }
-            if ($setup.ExitCode -ne 0 -or (Get-FileHash -LiteralPath $exe).Hash -ne $expected) { throw 'Install or update failed.' }
-            if (!(Test-Path -LiteralPath $marker)) { throw 'Installer removed app data.' }
-          }
-          $uninstaller = Get-ChildItem -LiteralPath $location -Filter 'unins*.exe' | Select-Object -First 1
-          if (!$uninstaller) { throw 'Uninstaller not found.' }
-          $remove = Start-Process $uninstaller.FullName -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru
-          if (!$remove.WaitForExit(60000)) { $remove.Kill(); throw 'Uninstaller timed out.' }
-          if ($remove.ExitCode -ne 0 -or (Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $marker)) { throw 'Uninstall failed.' }
+          ./windows/Test-InstalledShortcut.ps1 -Role '${{ matrix.label }}' -ShortcutName 'AngryDesk ${{ matrix.shortcut }}' -PreviousInstallerHash '${{ matrix.previous_hash }}'
       - name: Upload scanned installers for review
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -93,8 +80,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish-windows-222:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/release/windows-2.2.2'
+  publish-windows-223:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/windows-2.2.3'
     needs: windows-build
     runs-on: ubuntu-latest
     permissions:
@@ -111,11 +98,11 @@ jobs:
             gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
               --name "AngryDesk-${role}-Windows-x64" --dir "$RUNNER_TEMP/$role"
             install -m 644 "$RUNNER_TEMP/$role/AngryDesk-${role}-Setup-x64.exe" \
-              "downloads/AngryDesk-2.2.2-${role}-Setup-x64.exe"
+              "downloads/AngryDesk-2.2.3-${role}-Setup-x64.exe"
           done
           (cd downloads && sha256sum *.exe > SHA256SUMS.txt)
           cat downloads/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
-          gh release create v2.2.2 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title 'AngryDesk 2.2.2 voor Windows' \
-            --notes 'Hoofd opent het gedeelde bureaublad op volledig scherm. Beweeg de muis midden bovenaan voor Bureaublad tonen, Venster en Sessie stoppen. Met F11 wissel je tussen volledig scherm en venster. Werk ook Cliënt bij. Zijn verplaatsbare stopknop staat halverwege de linkerkant en houdt de knoppen van andere vensters vrij.' \
+          gh release create v2.2.3 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'AngryDesk 2.2.3 voor Windows' \
+            --notes 'Installatie en bijwerken plaatsen AngryDesk Hoofd of AngryDesk Cliënt op je bureaublad, met de AngryDesk-apenkop als pictogram. Beide snelkoppelingen kunnen naast elkaar staan.' \
             downloads/*
