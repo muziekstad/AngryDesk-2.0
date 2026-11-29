@@ -80,6 +80,25 @@ internal static class PasswordWindowTest
                             throw new Exception("Expected the authorized control session to be recorded.");
                         await WaitFor(() => Open("AngryDesk – Pc wordt bediend"));
                         if (!view.TabStop) throw new Exception("Viewer input disabled despite the host's control grant.");
+                        session.Activate();
+                        view.Focus();
+                        Rectangle monitor = Screen.FromControl(session).Bounds;
+                        if (session.FormBorderStyle != FormBorderStyle.None || view.RectangleToScreen(view.ClientRectangle) != monitor ||
+                            Descendants(session).OfType<TextBox>().Any(t => t.Visible))
+                            throw new Exception("The shared desktop did not fill the monitor, or the connection fields remained visible.");
+                        var taskbarPoint = new Point(monitor.Left + monitor.Width / 3, monitor.Bottom - 8);
+                        if (WindowFromPoint(taskbarPoint) != view.Handle)
+                            throw new Exception("The local taskbar or another control intercepted the remote taskbar area.");
+
+                        // A real F11 press must be local. Auto-repeat may not switch the window back.
+                        PostMessage(view.Handle, 0x0100, (int)Keys.F11, 1);
+                        PostMessage(view.Handle, 0x0100, (int)Keys.F11, 0x40000001);
+                        PostMessage(view.Handle, 0x0101, (int)Keys.F11, unchecked((int)0xc0000001));
+                        await WaitFor(() => session.FormBorderStyle != FormBorderStyle.None ? session : null);
+                        if (view.RectangleToScreen(view.ClientRectangle) != session.RectangleToScreen(session.ClientRectangle))
+                            throw new Exception("Setup fields took space in windowed presentation.");
+                        Button(session, "Volledig scherm (F11)").PerformClick();
+                        await WaitFor(() => view.RectangleToScreen(view.ClientRectangle) == monitor ? view : null);
                         using (var target = new Form { StartPosition = FormStartPosition.CenterScreen,
                             ClientSize = new Size(320, 160), TopMost = true, Text = "Isolated input target" })
                         {
@@ -107,8 +126,10 @@ internal static class PasswordWindowTest
                         }
                         Button(Open("AngryDesk – Pc wordt bediend")!, "Sessie stoppen en pauzeren").PerformClick();
                         await WaitFor(() => host.Visible && view.Image is null ? host : null);
+                        if (session.FormBorderStyle == FormBorderStyle.None || !Descendants(session).OfType<TextBox>().Any(t => t.Visible))
+                            throw new Exception("The session did not return to the regular window after stopping.");
                         session.Close();
-                        Console.WriteLine($"PASS Windows forms ({(request ? "fixed ID and local approval, no password" : migrate ? "existing password locally activated" : "new password without mode selector")}): same saved PC, actual viewer click and typing, host Stop");
+                        Console.WriteLine($"PASS Windows forms ({(request ? "fixed ID and local approval, no password" : migrate ? "existing password locally activated" : "new password without mode selector")}): full monitor, remote taskbar hit-test, F11, windowed layout, actual viewer click and typing, restored window on Stop");
                         result.TrySetResult();
                     }
                     catch (Exception e) { result.TrySetException(e); }
@@ -139,6 +160,9 @@ internal static class PasswordWindowTest
             catch (OperationCanceledException) { throw new TimeoutException("Windows UI did not reach " + state); }
         }
     }
+
+    [DllImport("user32.dll")]
+    private static extern nint WindowFromPoint(Point point);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool PostMessage(nint window, uint message, nint wParam, nint lParam);

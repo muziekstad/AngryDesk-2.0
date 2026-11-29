@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 
 namespace AngryDesk;
 
-internal sealed class ScreenSessionWindow : Form
+internal sealed partial class ScreenSessionWindow : Form
 {
     private readonly Guid? localId;
     private readonly InternetRelay relay;
@@ -75,7 +75,10 @@ internal sealed class ScreenSessionWindow : Form
             Text = password is not null || requested is not null ? "Pc-nummer" : AppRole.CanView ? "Uitnodiging van de delende pc" : "Deel je scherm",
             Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 8, 0, 5)
         };
-        sessionPanel.Controls.AddRange([screen, sessionNotice, status, buttons, invite, heading]);
+        var connectionFields = new Panel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+        connectionFields.Controls.AddRange([buttons, invite, heading]);
+        sessionPanel.Controls.AddRange([screen, sessionNotice, status, connectionFields]);
+        SetUpViewerToolbar(connectionFields);
         Controls.AddRange([sessionPanel, stopSharing]);
         stopSharing.Click += (_, _) => session?.Cancel();
         if (initialCode is not null || password is not null)
@@ -129,6 +132,7 @@ internal sealed class ScreenSessionWindow : Form
         finally
         {
             screen.DisableInput();
+            EndViewerPresentation();
             session = null;
             RestoreSessionWindow();
             host.Enabled = join.Enabled = displays.Enabled = quality.Enabled = true;
@@ -308,7 +312,7 @@ internal sealed class ScreenSessionWindow : Form
             if (firstFrame)
             {
                 firstFrame = false;
-                WindowState = FormWindowState.Maximized;
+                BeginViewerPresentation();
                 screen.EnableInput(inputs.Writer, () => session?.Cancel());
                 Text = "AngryDesk – Bediening actief";
                 status.Text = "Bediening actief. Klik in het beeld om de andere pc te bedienen.";
@@ -321,6 +325,7 @@ internal sealed class ScreenSessionWindow : Form
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or
                     System.Text.Json.JsonException or InvalidOperationException)
                 {
+                    status.Visible = true;
                     status.Text = $"Schermsessie actief. Opslaan mislukt: {error.Message}";
                 }
             }
