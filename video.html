@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="nl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AngryDesk · Videobellen</title>
+<style>
+:root { color-scheme: dark; background:#111113; color:#faf8f9; font:16px system-ui,sans-serif }
+main { max-width:880px; margin:auto; padding:24px }
+a { color:#ff888d }
+h1 { font-size:2rem }
+.videos { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px }
+video { width:100%; aspect-ratio:16/9; background:#242327 }
+button, textarea { font:inherit; padding:8px; margin:4px 0 }
+textarea { box-sizing:border-box; width:100%; background:#242327 }
+button { background:#ff888d; color:#111113; border:0; border-radius:5px; margin-right:5px }
+button:disabled { opacity:.45 }
+</style>
+<main>
+<a href="index.html">AngryDesk</a>
+<h1>Videobellen</h1>
+<div class="videos">
+  <video id="remote" autoplay playsinline aria-label="Gesprekspartner"></video>
+  <video id="local" autoplay muted playsinline aria-label="Eigen camera"></video>
+</div>
+<p>Start een gesprek en stuur de uitnodiging naar je gesprekspartner. Die plakt de uitnodiging, kiest Beantwoorden en stuurt de antwoordcode terug. Deel de codes via een vertrouwd kanaal.</p>
+<label for="incoming">Ontvangen code</label>
+<textarea id="incoming" rows="3" maxlength="65536" spellcheck="false"></textarea>
+<div>
+<button id="offer">Videobellen</button>
+<button id="answer">Beantwoorden</button>
+<button id="finish" disabled>Antwoord toepassen</button>
+</div>
+<label for="outgoing">Te versturen code</label>
+<textarea id="outgoing" rows="3" readonly></textarea>
+<button id="copy" disabled>Code kopiëren</button>
+<button id="mic" disabled aria-pressed="false">Microfoon uit</button>
+<button id="stop" disabled>Gesprek stoppen</button>
+<p id="status" role="status">Klaar voor een gesprek.</p>
+</main>
+<script type="module" src="video.mjs"></script>
+</html>

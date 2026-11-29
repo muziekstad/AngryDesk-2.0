@@ -1,0 +1,24 @@
+name: AngryDesk source checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  browser-source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check browser JavaScript
+        run: |
+          node --check client.js
+          node --check video.mjs
+          node --check address-book.mjs
+          node --check address-book-ui.mjs
+          node address-book.test.mjs

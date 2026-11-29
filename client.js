@@ -1,35 +1,8 @@
 "use strict";
 
-const connectionForm = document.querySelector("#connection");
 const passwordForm = document.querySelector("#password-form");
-const connectionId = document.querySelector("#connection-id");
 const password = document.querySelector("#password");
 const status = document.querySelector("#status");
-const idKey = "angrydesk.connectionId";
-
-try {
-  connectionId.value = localStorage.getItem(idKey) ?? "";
-} catch {
-  status.textContent = "Deze browser geeft geen toegang tot lokale opslag.";
-}
-
-connectionForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const id = connectionId.value.replaceAll(" ", "");
-  if (!id) {
-    status.textContent = "Vul een ID met cijfers in.";
-    connectionId.focus();
-    return;
-  }
-
-  try {
-    localStorage.setItem(idKey, id);
-    connectionId.value = id;
-    status.textContent = "Verbindings-ID opgeslagen op dit apparaat.";
-  } catch {
-    status.textContent = "Het ID kon niet worden opgeslagen.";
-  }
-});
 
 function openVault() {
   return new Promise((resolve, reject) => {
