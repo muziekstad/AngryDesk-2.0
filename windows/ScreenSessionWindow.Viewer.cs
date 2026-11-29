@@ -26,7 +26,7 @@ internal sealed partial class ScreenSessionWindow
         var minimize = new Button { Text = "Hoofd minimaliseren", AutoSize = true, TabStop = false };
         minimize.Click += (_, _) => WindowState = FormWindowState.Minimized;
         var end = new Button { Text = "Sessie stoppen", AutoSize = true, TabStop = false };
-        end.Click += (_, _) => session?.Cancel();
+        end.Click += (_, _) => Close();
         changeView.Click += (_, _) => ToggleViewerMode();
         viewerToolbar.Controls.AddRange([desktop, changeView, minimize, end]);
         sessionPanel.Controls.Add(viewerToolbar);

@@ -140,11 +140,37 @@ internal static class PasswordWindowTest
                         var sharingBar = Open("AngryDesk – Pc wordt bediend")!;
                         if (sharingBar.Top <= monitor.Top + SystemInformation.CaptionHeight)
                             throw new Exception("The host stop window covers the title bar of a maximized application.");
+                        if (migrate)
+                        {
+                            PostMessage(view.Handle, 0x0200, 0, view.Width / 2);
+                            await WaitFor(() => Button(session, "Sessie stoppen").Visible ? session : null);
+                            Button(session, "Sessie stoppen").PerformClick();
+                        }
+                        else PostMessage(session.Handle, 0x0010, 0, 0); // WM_CLOSE, a single click on X
+                        await WaitFor(() => session.IsDisposed && helper.Enabled ? helper : null);
+
+                        // Immediately reopen the same saved PC. Connect re-enters the password or checks
+                        // a fresh request and waits for local consent before expecting the next frame.
+                        (session, view) = await Connect();
+                        Button(Open("AngryDesk – Pc wordt bediend")!, "Sessie beëindigen").PerformClick();
+                        await WaitFor(() => view.Image is null && Button(session, "Terug naar adresboek").Visible ? session : null);
+                        Button(session, "Terug naar adresboek").PerformClick();
+                        await WaitFor(() => session.IsDisposed && helper.Enabled ? helper : null);
+
+                        host.BeginInvoke((Action)host.Close);
+                        var closeChoice = await WaitFor(() => Open("AngryDesk – Cliënt sluiten"));
+                        Button(closeChoice, "Beschikbaar blijven").PerformClick();
+                        await WaitFor(() => host.WindowState == FormWindowState.Minimized ? host : null);
+                        (session, view) = await Connect();
                         Button(Open("AngryDesk – Pc wordt bediend")!, "Sessie stoppen en pauzeren").PerformClick();
                         await WaitFor(() => host.Visible && view.Image is null ? host : null);
                         if (session.FormBorderStyle == FormBorderStyle.None || !Descendants(session).OfType<TextBox>().Any(t => t.Visible))
                             throw new Exception("The session did not return to the regular window after stopping.");
-                        session.Close();
+                        Button(session, "Terug naar adresboek").PerformClick();
+                        await WaitFor(() => session.IsDisposed && helper.Enabled ? helper : null);
+                        var paused = Descendants(host).OfType<Label>().Any(l => l.Text.StartsWith("Gepauzeerd."));
+                        if (!paused) throw new Exception("Local pause was lost after the last session.");
+                        Console.WriteLine("PASS three authenticated sessions on one device ID, viewer close, host end, available on taskbar, explicit host pause");
                         Console.WriteLine($"PASS Windows forms ({(request ? "fixed ID and local approval, no password" : migrate ? "existing password locally activated" : "new password without mode selector")}): full monitor, remote taskbar hit-test, F11, windowed layout, actual viewer click and typing, unobstructed host title bar, local minimize and restore, host Stop");
                         result.TrySetResult();
                     }
@@ -158,7 +184,7 @@ internal static class PasswordWindowTest
         }) { IsBackground = true };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
-        return result.Task.WaitAsync(TimeSpan.FromSeconds(75));
+        return result.Task.WaitAsync(TimeSpan.FromSeconds(105));
     }
 
     private static Form? Open(string title) => Application.OpenForms.Cast<Form>().FirstOrDefault(f => f.Text == title);

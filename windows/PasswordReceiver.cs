@@ -46,6 +46,7 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
         int failures = 0;
         while (!token.IsCancellationRequested)
         {
+            using var visit = CancellationTokenSource.CreateLinkedTokenSource(token);
             bool registered = false, paired = false, granted = false;
             bool restoreOwner = false;
             Form? indicator = null;
@@ -75,18 +76,22 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
                     {
                         Text = "AngryDesk – Pc wordt bediend",
                         TopMost = true, StartPosition = FormStartPosition.Manual,
-                        FormBorderStyle = FormBorderStyle.FixedToolWindow, ClientSize = new Size(250, 42)
+                        FormBorderStyle = FormBorderStyle.FixedToolWindow, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink
                     };
-                    ScreenSessionWindow.PositionSharingBar(indicator, display.WorkingArea);
-                    stop = new Button { Dock = DockStyle.Fill, Text = "Sessie stoppen en pauzeren" };
+                    var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false };
+                    var endVisit = new Button { AutoSize = true, Text = "Sessie beëindigen" };
+                    endVisit.Click += (_, _) => visit.Cancel();
+                    stop = new Button { AutoSize = true, Text = "Sessie stoppen en pauzeren" };
                     stop.Click += (_, _) => Pause();
                     indicator.FormClosing += (_, e) => { if (!token.IsCancellationRequested) { e.Cancel = true; Pause(); } };
-                    indicator.Controls.Add(stop);
+                    actions.Controls.AddRange([endVisit, stop]);
+                    indicator.Controls.Add(actions);
+                    indicator.Shown += (_, _) => ScreenSessionWindow.PositionSharingBar(indicator, display.WorkingArea);
                     restoreOwner = owner.Visible;
                     owner.Hide();
                     indicator.Show();
                     return Task.FromResult(SessionAccess.Control);
-                }, () => ScreenSessionWindow.CaptureScreen(Bounds(), 1600, 72), token,
+                }, () => ScreenSessionWindow.CaptureScreen(Bounds(), 1600, 72), visit.Token,
                     desktop.Apply, profile?.Key, () => paired = true,
                     profile is null ? (code, ct) => ConnectionApproval.AskAsync(owner, code, ct) : null);
             }
@@ -114,6 +119,7 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
                     catch (Exception ex) when (ex is IOException or WebSocketException or OperationCanceledException) { }
                 }
             }
+            if (granted) continue; // Immediately offer the same fixed ID after an authenticated session ends.
             await Task.Delay(TimeSpan.FromSeconds(failures > 0 ? 1 << failures : registered ? 0.3 : 3), token);
         }
     }

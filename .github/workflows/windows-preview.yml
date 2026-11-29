@@ -3,7 +3,7 @@ name: AngryDesk Windows preview
 on:
   pull_request:
   push:
-    branches: [development/2.0, release/windows-2.2.3]
+    branches: [development/2.0, release/windows-2.2.4]
   workflow_dispatch:
 
 permissions:
@@ -80,8 +80,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish-windows-223:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/release/windows-2.2.3'
+  publish-windows-224:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/windows-2.2.4'
     needs: windows-build
     runs-on: ubuntu-latest
     permissions:
@@ -98,11 +98,11 @@ jobs:
             gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
               --name "AngryDesk-${role}-Windows-x64" --dir "$RUNNER_TEMP/$role"
             install -m 644 "$RUNNER_TEMP/$role/AngryDesk-${role}-Setup-x64.exe" \
-              "downloads/AngryDesk-2.2.3-${role}-Setup-x64.exe"
+              "downloads/AngryDesk-2.2.4-${role}-Setup-x64.exe"
           done
           (cd downloads && sha256sum *.exe > SHA256SUMS.txt)
           cat downloads/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
-          gh release create v2.2.3 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title 'AngryDesk 2.2.3 voor Windows' \
-            --notes 'Installatie en bijwerken plaatsen AngryDesk Hoofd of AngryDesk Cliënt op je bureaublad, met de AngryDesk-apenkop als pictogram. Beide snelkoppelingen kunnen naast elkaar staan.' \
+          gh release create v2.2.4 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title 'AngryDesk 2.2.4 voor Windows' \
+            --notes 'Sluit de sessie op Hoofd en kies de pc opnieuw in Recent. Op Cliënt beëindig je één sessie of pauzeer je alle toegang. Bij het sluiten van een beschikbare Cliënt kun je kiezen voor Beschikbaar blijven op de taakbalk.' \
             downloads/*
