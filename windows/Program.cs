@@ -5,7 +5,9 @@ namespace AngryDesk;
 
 internal record Computer(string Id, string Name, bool Favorite = false, DateTimeOffset? LastConnected = null)
 {
-    public override string ToString() => (Favorite ? "★  " : "") + (Name.Length == 0 ? Id : $"{Name}  ·  {Id}");
+    public string DisplayId => Guid.TryParseExact(Id, "D", out Guid device) ? DeviceIdentity.DisplayNumber(device) : Id;
+
+    public override string ToString() => (Favorite ? "★  " : "") + (Name.Length == 0 ? DisplayId : $"{Name}  ·  {DisplayId}");
 }
 
 internal sealed class AddressBook(string path)
@@ -131,7 +133,26 @@ internal sealed class MainWindow : Form
         var header = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2 };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        header.Controls.Add(Caption("AngryDesk " + AppRole.DisplayName, 24), 0, 0);
+        var brand = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false };
+        using var logoData = typeof(MainWindow).Assembly.GetManifestResourceStream("AngryDesk.Brand.Logo");
+        if (logoData is not null)
+        {
+            using var reader = new StreamReader(logoData);
+            using var imageData = new MemoryStream(Convert.FromBase64String(reader.ReadToEnd()));
+            using var source = Image.FromStream(imageData);
+            var logo = new Bitmap(source);
+            var branding = new PictureBox
+            {
+                Image = logo, SizeMode = PictureBoxSizeMode.Zoom, Size = new Size(46, 46),
+                AccessibleName = "AngryDesk-logo"
+            };
+            branding.Disposed += (_, _) => logo.Dispose();
+            brand.Controls.Add(branding);
+        }
+        var title = Caption("AngryDesk " + AppRole.DisplayName, 24);
+        title.MaximumSize = Size.Empty;
+        brand.Controls.Add(title);
+        header.Controls.Add(brand, 0, 0);
         header.Controls.Add(ActionButton("Instellingen", () => ShowSettings(deviceId)), 1, 0);
         root.Controls.Add(header, 0, 0);
         root.SetColumnSpan(header, 2);
@@ -140,14 +161,16 @@ internal sealed class MainWindow : Form
         session.Controls.Add(Caption("Deze computer", 16));
         TextBox identity = Input("", 50);
         identity.ReadOnly = true;
-        identity.Text = deviceId ?? "Apparaat-ID niet beschikbaar";
+        string? deviceNumber = Guid.TryParseExact(deviceId, "D", out Guid device)
+            ? DeviceIdentity.DisplayNumber(device) : null;
+        identity.Text = deviceNumber ?? "Apparaatnummer niet beschikbaar";
         identity.ForeColor = Accent;
         session.Controls.Add(identity);
-        var copy = ActionButton("Kopieer apparaat-ID", () => Clipboard.SetText(deviceId!));
-        copy.Enabled = deviceId is not null;
+        var copy = ActionButton("Kopieer apparaatnummer", () => Clipboard.SetText(deviceNumber!));
+        copy.Enabled = deviceNumber is not null;
         session.Controls.Add(copy);
         session.Controls.Add(Caption("Schermsessie", 16));
-        session.Controls.Add(Caption("Meekijken via het lokale netwerk. De host geeft toestemming."));
+        session.Controls.Add(Caption("Schermdeling via internet of lokaal netwerk. De host geeft toestemming."));
         session.Controls.Add(ActionButton("Schermsessie openen", () =>
         {
             using var window = new ScreenSessionWindow(deviceId, remoteId => book.RecordConnection(remoteId, DateTimeOffset.UtcNow));
@@ -308,7 +331,8 @@ internal sealed class MainWindow : Form
             (!recent.Checked || computer.LastConnected.HasValue) &&
             (!favorites.Checked || computer.Favorite) &&
             (computer.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-             computer.Id.Contains(query, StringComparison.OrdinalIgnoreCase)))
+             (computer.Id.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+              computer.DisplayId.Contains(query, StringComparison.OrdinalIgnoreCase))))
             .OrderByDescending(computer => recent.Checked ? computer.LastConnected : null)
             .ThenByDescending(computer => computer.Favorite).ThenBy(computer => computer.Name).ThenBy(computer => computer.Id))
             computers.Items.Add(computer);

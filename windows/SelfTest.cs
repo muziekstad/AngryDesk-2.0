@@ -14,6 +14,12 @@ internal static class SelfTest
                 AddressBook.NormalizeId(identity.ToUpperInvariant()) != identity)
                 return 5;
 
+            string deviceNumber = DeviceIdentity.DisplayNumber(id);
+            if (deviceNumber.Length != 12 || deviceNumber.Any(character => !char.IsAsciiDigit(character)) ||
+                deviceNumber != DeviceIdentity.DisplayNumber(Guid.Parse(identity)) ||
+                new Computer(identity, "").DisplayId != deviceNumber)
+                return 10;
+
             string path = Path.Combine(directory, "address-book.json");
             var book = new AddressBook(path);
             for (int index = 1; index <= AddressBook.Capacity; index++)

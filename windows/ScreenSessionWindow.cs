@@ -52,6 +52,21 @@ internal sealed class ScreenSessionWindow : Form
         endpoint.Visible = AppRole.CanView || !internet.Checked;
         internet.CheckedChanged += (_, _) => endpoint.Visible = AppRole.CanView || !internet.Checked;
         buttons.Controls.AddRange([host, join, stop, internet, displays, quality]);
+        var copyInvite = new Button { Text = "Kopieer uitnodiging", AutoSize = true, Visible = AppRole.CanHost };
+        copyInvite.Enabled = false;
+        invite.TextChanged += (_, _) => copyInvite.Enabled = invite.TextLength > 0;
+        copyInvite.Click += (_, _) =>
+        {
+            if (invite.TextLength == 0)
+                return;
+            try { Clipboard.SetText(invite.Text); }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                invite.SelectAll();
+                status.Text = "Selecteer en kopieer de uitnodiging handmatig.";
+            }
+        };
+        buttons.Controls.Add(copyInvite);
         Controls.AddRange([screen, status, buttons, invite, endpoint]);
         host.Click += async (_, _) => await RunAsync(ShareAsync);
         join.Click += async (_, _) => await RunAsync(ViewAsync);

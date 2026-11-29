@@ -1,7 +1,19 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Security.Cryptography;
+
 namespace AngryDesk;
 
 internal static class DeviceIdentity
 {
+    public static string DisplayNumber(Guid id)
+    {
+        Span<byte> digest = stackalloc byte[32];
+        SHA256.HashData(id.ToByteArray(), digest);
+        ulong value = BinaryPrimitives.ReadUInt64BigEndian(digest) % 1_000_000_000_000UL;
+        return value.ToString("D12", CultureInfo.InvariantCulture);
+    }
+
     public static string LoadOrCreate(string directory)
     {
         Directory.CreateDirectory(directory);
