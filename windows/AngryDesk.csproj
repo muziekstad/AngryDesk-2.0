@@ -17,6 +17,7 @@
     <DefineConstants>$(DefineConstants);ANGRYDESK_MAIN</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3650.58" />
     <EmbeddedResource Include="angrydesk-logo.base64.txt" LogicalName="AngryDesk.Brand.Logo" />
     <EmbeddedResource Include="../video.html" LogicalName="AngryDesk.Video.html" />

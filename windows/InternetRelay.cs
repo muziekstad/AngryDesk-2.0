@@ -13,6 +13,12 @@ internal static class InternetRelay
     internal static Task<Stream> JoinAsync(byte[] token, CancellationToken cancellationToken) =>
         PairAsync(4, token, null, cancellationToken);
 
+    internal static Task<Stream> OfferByCodeAsync(string code, Action ready, CancellationToken cancellationToken) =>
+        PairAsync(3, Invitation.Locator(code), ready, cancellationToken);
+
+    internal static Task<Stream> JoinByCodeAsync(string code, CancellationToken cancellationToken) =>
+        PairAsync(4, Invitation.Locator(code), null, cancellationToken);
+
     private static async Task<Stream> PairAsync(byte command, byte[] token, Action? registered,
         CancellationToken cancellationToken)
     {

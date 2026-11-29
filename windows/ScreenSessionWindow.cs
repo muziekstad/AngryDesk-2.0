@@ -97,7 +97,8 @@ internal sealed class ScreenSessionWindow : Form
             status.Text = "Sessie gestopt of uitnodiging verlopen.";
         }
         catch (Exception error) when (error is IOException or SocketException or CryptographicException
-            or System.Security.Authentication.AuthenticationException or System.Net.WebSockets.WebSocketException or ArgumentException
+            or System.Security.Authentication.AuthenticationException or Org.BouncyCastle.Crypto.CryptoException
+            or System.Net.WebSockets.WebSocketException or ArgumentException
             or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             status.Text = error.Message;
@@ -134,13 +135,16 @@ internal sealed class ScreenSessionWindow : Form
         byte[] pfx = generated.Export(X509ContentType.Pfx);
         using var certificate = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.UserKeySet);
         CryptographicOperations.ZeroMemory(pfx);
-        byte[] token = RandomNumberGenerator.GetBytes(TokenBytes);
+        bool overInternet = internet.Checked;
+        string? shortCode = overInternet ? Invitation.CreateCode() : null;
+        byte[] token = shortCode is null ? RandomNumberGenerator.GetBytes(TokenBytes) : Invitation.SessionToken(shortCode);
         byte[] pin = SessionTransport.Fingerprint(certificate);
 
-        bool overInternet = internet.Checked;
-        await using Stream connection = await AcceptConnectionAsync(overInternet, pin, token, cancellationToken);
+        await using Stream connection = await AcceptConnectionAsync(shortCode, pin, token, cancellationToken);
         using var handshakeDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        handshakeDeadline.CancelAfter(TimeSpan.FromSeconds(12));
+        handshakeDeadline.CancelAfter(TimeSpan.FromSeconds(25));
+        if (shortCode is not null)
+            await Invitation.AuthenticateAsync(connection, shortCode, pin, handshakeDeadline.Token);
         await using var stream = await SessionTransport.OpenHostAsync(connection, certificate, handshakeDeadline.Token);
         byte[] proof = new byte[TokenBytes];
         await stream.ReadExactlyAsync(proof, handshakeDeadline.Token);
@@ -173,20 +177,24 @@ internal sealed class ScreenSessionWindow : Form
     private async Task ViewAsync(CancellationToken cancellationToken)
     {
         string code = invite.Text.Trim();
-        bool overInternet = code.StartsWith(InternetPrefix, StringComparison.OrdinalIgnoreCase);
-        if (overInternet)
+        string numeric = code.Replace(" ", "").Replace("-", "");
+        bool shortInvite = Invitation.IsCode(numeric);
+        bool legacyInternet = code.StartsWith(InternetPrefix, StringComparison.OrdinalIgnoreCase);
+        if (legacyInternet)
             code = code[InternetPrefix.Length..];
-        if (code.Length != 128 || !code.All(Uri.IsHexDigit))
+        if (!shortInvite && (code.Length != 128 || !code.All(Uri.IsHexDigit)))
             throw new ArgumentException("Vul de volledige uitnodiging van de host in.");
 
         using var connectDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        connectDeadline.CancelAfter(TimeSpan.FromSeconds(20));
-        byte[] token = Convert.FromHexString(code[64..]);
-        await using Stream connection = overInternet
-            ? await InternetRelay.JoinAsync(token, connectDeadline.Token)
+        connectDeadline.CancelAfter(TimeSpan.FromSeconds(25));
+        byte[] token = shortInvite ? Invitation.SessionToken(numeric) : Convert.FromHexString(code[64..]);
+        await using Stream connection = shortInvite
+            ? await InternetRelay.JoinByCodeAsync(numeric, connectDeadline.Token)
+            : legacyInternet ? await InternetRelay.JoinAsync(token, connectDeadline.Token)
             : await ConnectLocalAsync(connectDeadline.Token);
-        await using var stream = await SessionTransport.OpenClientAsync(connection,
-            Convert.FromHexString(code[..64]), connectDeadline.Token);
+        byte[] pin = shortInvite ? await Invitation.AuthenticateAsync(connection, numeric, null, connectDeadline.Token)
+            : Convert.FromHexString(code[..64]);
+        await using var stream = await SessionTransport.OpenClientAsync(connection, pin, connectDeadline.Token);
         await stream.WriteAsync(token, connectDeadline.Token);
         status.Text = "Wachten op toestemming van de host.";
         byte[] accepted = new byte[1];
@@ -239,18 +247,18 @@ internal sealed class ScreenSessionWindow : Form
         }
     }
 
-    private async Task<Stream> AcceptConnectionAsync(bool overInternet, byte[] pin, byte[] token,
+    private async Task<Stream> AcceptConnectionAsync(string? shortCode, byte[] pin, byte[] token,
         CancellationToken cancellationToken)
     {
         string code = Convert.ToHexString(pin) + Convert.ToHexString(token);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromMinutes(2));
-        if (overInternet)
+        if (shortCode is not null)
         {
             status.Text = "Verbinding met de AngryDesk-relay wordt opgezet.";
-            return await InternetRelay.OfferAsync(token, () =>
+            return await InternetRelay.OfferByCodeAsync(shortCode, () =>
             {
-                invite.Text = InternetPrefix + code;
+                invite.Text = shortCode[..4] + " " + shortCode[4..8] + " " + shortCode[8..12] + " " + shortCode[12..];
                 status.Text = "Deel de internetuitnodiging via een vertrouwd kanaal.";
             }, deadline.Token);
         }
