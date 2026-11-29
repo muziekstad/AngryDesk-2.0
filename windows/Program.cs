@@ -195,7 +195,10 @@ internal sealed class MainWindow : Form
             {
                 using var window = new ScreenSessionWindow(deviceId,
                     remoteId => book.RecordConnection(remoteId, DateTimeOffset.UtcNow));
-                window.ShowDialog(this);
+                // Leave the shared desktop free of the main window. The session keeps its own taskbar button.
+                Hide();
+                try { window.ShowDialog(this); }
+                finally { Show(); Activate(); }
             }, primary: true));
         }
         session.Controls.Add(ActionButton("Videobellen", () =>

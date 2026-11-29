@@ -16,6 +16,10 @@ internal sealed class ScreenSessionWindow : Form
     private readonly ComboBox displays = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
     private readonly ComboBox quality = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
     private readonly Screen[] availableScreens = Screen.AllScreens;
+    private readonly Panel sessionPanel = new() { Dock = DockStyle.Fill };
+    private readonly Button stopSharing = new() { Text = "Delen stoppen", Dock = DockStyle.Fill, Visible = false };
+    private Rectangle? setupBounds;
+    private FormWindowState setupState;
     private CancellationTokenSource? session;
 
     public ScreenSessionWindow(string? deviceId, Action<Guid> recordConnection, string? initialCode = null)
@@ -24,7 +28,7 @@ internal sealed class ScreenSessionWindow : Form
         this.recordConnection = recordConnection;
         Text = "AngryDesk – Schermsessie";
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(840, 580);
+        ClientSize = AppRole.CanView ? new Size(840, 580) : new Size(760, 140);
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
         for (int index = 0; index < availableScreens.Length; index++)
         {
@@ -59,7 +63,9 @@ internal sealed class ScreenSessionWindow : Form
             Text = AppRole.CanView ? "Uitnodiging van de delende pc" : "Deel je scherm",
             Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 8, 0, 5)
         };
-        Controls.AddRange([screen, status, buttons, invite, heading]);
+        sessionPanel.Controls.AddRange([screen, status, buttons, invite, heading]);
+        Controls.AddRange([sessionPanel, stopSharing]);
+        stopSharing.Click += (_, _) => session?.Cancel();
         if (initialCode is not null)
         {
             invite.Text = initialCode;
@@ -106,6 +112,7 @@ internal sealed class ScreenSessionWindow : Form
         finally
         {
             session = null;
+            RestoreSessionWindow();
             host.Enabled = join.Enabled = displays.Enabled = quality.Enabled = true;
             stop.Enabled = false;
             var previous = screen.Image;
@@ -141,7 +148,7 @@ internal sealed class ScreenSessionWindow : Form
             if (allowed)
             {
                 invite.Clear();
-                status.Text = "Scherm wordt gedeeld. Klik op Stoppen om direct te beëindigen.";
+                ShowSharingBar(Screen.FromControl(this).WorkingArea);
             }
             return Task.FromResult(allowed);
         }, () =>
@@ -150,6 +157,39 @@ internal sealed class ScreenSessionWindow : Form
                 ?? throw new InvalidOperationException("Het gekozen beeldscherm is losgekoppeld.");
             return CaptureScreen(display.Bounds, width, jpegQuality);
         }, cancellationToken);
+    }
+
+    internal void ShowSharingBar(Rectangle workingArea)
+    {
+        setupState = WindowState;
+        setupBounds = setupState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        WindowState = FormWindowState.Normal;
+        MaximizeBox = false;
+        Text = "AngryDesk – Je deelt je scherm";
+        sessionPanel.Visible = false;
+        stopSharing.Visible = true;
+        ClientSize = LogicalToDeviceUnits(new Size(230, 38));
+        int margin = LogicalToDeviceUnits(10);
+        Location = new Point(Math.Max(workingArea.Left, workingArea.Right - Width - margin),
+            Math.Min(workingArea.Top + margin, Math.Max(workingArea.Top, workingArea.Bottom - Height)));
+        TopMost = true;
+        stopSharing.Focus();
+    }
+
+    internal void RestoreSessionWindow()
+    {
+        if (setupBounds is not Rectangle previous)
+            return;
+
+        setupBounds = null;
+        TopMost = false;
+        WindowState = FormWindowState.Normal;
+        MaximizeBox = true;
+        Text = "AngryDesk – Schermsessie";
+        stopSharing.Visible = false;
+        sessionPanel.Visible = true;
+        Bounds = previous;
+        WindowState = setupState;
     }
 
     private async Task ViewAsync(CancellationToken cancellationToken)

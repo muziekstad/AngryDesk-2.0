@@ -64,13 +64,30 @@ internal static class SelfTest
             }
             catch (ArgumentException)
             {
-                return !SessionTransportTest.RunAsync().GetAwaiter().GetResult() ? 6
-                    : InvitationTest.RunAsync().GetAwaiter().GetResult() ? 0 : 11;
+                if (!SessionTransportTest.RunAsync().GetAwaiter().GetResult()) return 6;
+                if (!InvitationTest.RunAsync().GetAwaiter().GetResult()) return 11;
+                return CheckSharingBar();
             }
         }
         finally
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    private static int CheckSharingBar()
+    {
+        // Create the real form without triggering Shown, which would register an invitation.
+        using var window = new ScreenSessionWindow(null, _ => { });
+        var workArea = Screen.FromHandle(window.Handle).WorkingArea;
+        var setupBounds = window.Bounds;
+        window.ShowSharingBar(workArea);
+        if (!workArea.Contains(window.Bounds) || window.Height >= setupBounds.Height ||
+            !window.TopMost || window.MaximizeBox ||
+            !window.Controls.OfType<Button>().Any(b => b.Text == "Delen stoppen" && b.Dock == DockStyle.Fill))
+            return 12;
+
+        window.RestoreSessionWindow();
+        return window.Bounds == setupBounds && !window.TopMost && window.MaximizeBox ? 0 : 13;
     }
 }
