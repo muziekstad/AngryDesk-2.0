@@ -64,7 +64,8 @@ internal static class SelfTest
             }
             catch (ArgumentException)
             {
-                return SessionTransportTest.RunAsync().GetAwaiter().GetResult() ? 0 : 6;
+                return !SessionTransportTest.RunAsync().GetAwaiter().GetResult() ? 6
+                    : InvitationTest.RunAsync().GetAwaiter().GetResult() ? 0 : 11;
             }
         }
         finally
