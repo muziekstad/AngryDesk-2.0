@@ -76,7 +76,8 @@ internal sealed class PasswordReceiver(Form owner, Guid identity, Action<string>
                     {
                         Text = "AngryDesk – Pc wordt bediend",
                         TopMost = true, StartPosition = FormStartPosition.Manual,
-                        FormBorderStyle = FormBorderStyle.FixedToolWindow, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink
+                        FormBorderStyle = FormBorderStyle.FixedSingle, MinimizeBox = true, MaximizeBox = false,
+                        ShowInTaskbar = true, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink
                     };
                     var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false };
                     var endVisit = new Button { AutoSize = true, Text = "Sessie beëindigen" };
