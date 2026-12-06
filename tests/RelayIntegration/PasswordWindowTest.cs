@@ -153,6 +153,16 @@ internal static class PasswordWindowTest
                         // a fresh request and waits for local consent before expecting the next frame.
                         (session, view) = await Connect();
                         var activeIndicator = Open("AngryDesk – Pc wordt bediend")!;
+                        if (!activeIndicator.ShowInTaskbar || !activeIndicator.MinimizeBox ||
+                            activeIndicator.FormBorderStyle != FormBorderStyle.FixedSingle)
+                            throw new Exception("The host session window has no native minimize button or taskbar entry.");
+                        PostMessage(activeIndicator.Handle, 0x0112, 0xF020, 0); // WM_SYSCOMMAND / SC_MINIMIZE
+                        await WaitFor(() => activeIndicator.WindowState == FormWindowState.Minimized ? activeIndicator : null);
+                        var minimizedFrame = view.Image;
+                        await WaitFor(() => view.Image is not null && !ReferenceEquals(minimizedFrame, view.Image) ? view : null);
+                        PostMessage(activeIndicator.Handle, 0x0112, 0xF120, 0); // SC_RESTORE
+                        await WaitFor(() => activeIndicator.WindowState == FormWindowState.Normal &&
+                            Button(activeIndicator, "Sessie beëindigen").Visible ? activeIndicator : null);
                         if (request) PostMessage(activeIndicator.Handle, 0x0010, 0, 0);
                         else Button(activeIndicator, "Sessie beëindigen").PerformClick();
                         await WaitFor(() => view.Image is null && Button(session, "Terug naar adresboek").Visible ? session : null);
